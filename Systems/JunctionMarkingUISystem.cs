@@ -31,12 +31,7 @@ namespace JunctionMarkings
         private const string kWelcomeVersion = "0.3.0";
         private string m_SeenWelcomeVersion = "";
         private bool m_WasInGame;
-        private readonly List<LineStyle> m_RecentStyles = new List<LineStyle>();
-        private string m_LastTunedCurveId = "";
-        private float m_LastTunedRealtime = -999f;
-        private bool m_PrefsDirty;
-        private float m_PrefsFlushAt;
-        private bool m_HookedToolCommit;
+        private readonly List<SavedStyleTemplate> m_StyleTemplates = new List<SavedStyleTemplate>();
 
         private static string PrefsFilePath =>
             Path.Combine(Application.persistentDataPath, "ModsSettings", Mod.kModName, "ui_prefs.json");
@@ -52,14 +47,19 @@ namespace JunctionMarkings
                     if (dto != null)
                     {
                         m_SeenWelcomeVersion = dto.SeenWelcomeVersion ?? "";
-                        m_RecentStyles.Clear();
-                        if (dto.RecentStyles != null)
+                        m_StyleTemplates.Clear();
+                        if (dto.StyleTemplates != null)
                         {
-                            for (int i = 0; i < dto.RecentStyles.Count && m_RecentStyles.Count < RecentStyleHistory.DefaultMaxItems; i++)
+                            for (int i = 0; i < dto.StyleTemplates.Count && m_StyleTemplates.Count < StyleTemplateStore.DefaultMaxItems; i++)
                             {
-                                var st = dto.RecentStyles[i];
-                                if (st != null && st.Kind != LineStyleKind.None)
-                                    m_RecentStyles.Add(st.Clone());
+                                var tpl = dto.StyleTemplates[i];
+                                if (tpl != null && !string.IsNullOrWhiteSpace(tpl.Name) && tpl.Style != null && tpl.Style.Kind != LineStyleKind.None)
+                                {
+                                    var copy = tpl.Clone();
+                                    if (string.IsNullOrEmpty(copy.Id))
+                                        copy.Id = $"tpl_{i + 1}";
+                                    m_StyleTemplates.Add(copy);
+                                }
                             }
                         }
                     }
@@ -72,14 +72,13 @@ namespace JunctionMarkings
         {
             try
             {
-                m_PrefsDirty = false;
                 string path = PrefsFilePath;
                 string dir = Path.GetDirectoryName(path);
                 if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
                 var dto = new UiPrefsDto
                 {
                     SeenWelcomeVersion = m_SeenWelcomeVersion,
-                    RecentStyles = new List<LineStyle>(m_RecentStyles)
+                    StyleTemplates = new List<SavedStyleTemplate>(m_StyleTemplates)
                 };
                 string tmp = path + ".tmp";
                 File.WriteAllText(tmp, JsonConvert.SerializeObject(dto));
@@ -87,31 +86,6 @@ namespace JunctionMarkings
                 File.Move(tmp, path);
             }
             catch { }
-        }
-
-        private void RecordRecentStyle(LineStyle style, string targetCurveId, bool fromCommit)
-        {
-            if (style == null || style.Kind == LineStyleKind.None) return;
-            float now = UnityEngine.Time.realtimeSinceStartup;
-            bool coalesce = !fromCommit &&
-                            string.Equals(targetCurveId ?? "", m_LastTunedCurveId, StringComparison.Ordinal) &&
-                            (now - m_LastTunedRealtime) < 4.0f;
-            RecentStyleHistory.Record(m_RecentStyles, style, coalesce);
-            m_LastTunedCurveId = targetCurveId ?? "";
-            m_LastTunedRealtime = fromCommit ? -999f : now;
-            if (fromCommit)
-                SaveUiPrefs();
-            else
-            {
-                m_PrefsDirty = true;
-                m_PrefsFlushAt = now + 1.2f;
-            }
-        }
-
-        private void OnToolStyleCommitted(LineStyle style)
-        {
-            RecordRecentStyle(style, JunctionMarkingTool.Instance?.SelectedCurveId ?? "", fromCommit: true);
-            PublishNow();
         }
 
         [Preserve]
@@ -133,11 +107,27 @@ namespace JunctionMarkings
                 PublishNow();
             }));
 
-            AddBinding(new TriggerBinding<int>("JunctionMarkings", "applyRecentStyle", idx =>
+            AddBinding(new TriggerBinding<string>("JunctionMarkings", "saveStyleTemplate", name =>
             {
                 var tool = JunctionMarkingTool.Instance;
-                if (tool == null || idx < 0 || idx >= m_RecentStyles.Count) return;
-                LineStyle s = m_RecentStyles[idx].Clone();
+                if (tool == null || tool.ActiveLineStyle == null || tool.ActiveLineStyle.Kind == LineStyleKind.None) return;
+                var saved = StyleTemplateStore.SaveOrUpdate(m_StyleTemplates, name, tool.ActiveLineStyle, out bool updated);
+                if (saved != null)
+                {
+                    SaveUiPrefs();
+                    m_Toast = updated ? $"已更新模板「{saved.Name}」" : $"已保存模板「{saved.Name}」";
+                }
+                PublishNow();
+            }));
+
+            AddBinding(new TriggerBinding<string>("JunctionMarkings", "applyStyleTemplate", id =>
+            {
+                var tool = JunctionMarkingTool.Instance;
+                if (tool == null || string.IsNullOrEmpty(id)) return;
+                var tpl = m_StyleTemplates.Find(t => t != null && string.Equals(t.Id, id, StringComparison.Ordinal));
+                if (tpl?.Style == null) return;
+
+                LineStyle s = tpl.Style.Clone();
                 tool.ActiveLineStyle = s;
                 var entry = tool.ActiveEntry;
                 if (entry != null && !string.IsNullOrEmpty(tool.SelectedCurveId))
@@ -164,18 +154,33 @@ namespace JunctionMarkings
                         }
                     }
                 }
-                RecentStyleHistory.Record(m_RecentStyles, s, coalesceTop: false);
-                SaveUiPrefs();
-                m_Toast = "已套用最近使用的标线参数";
+                m_Toast = $"已套用模板「{tpl.Name}」";
                 PublishNow();
             }));
 
-            AddBinding(new TriggerBinding("JunctionMarkings", "clearRecentStyles", () =>
+            AddBinding(new TriggerBinding<string>("JunctionMarkings", "renameStyleTemplate", json =>
             {
-                m_RecentStyles.Clear();
-                SaveUiPrefs();
-                m_Toast = "已清空最近使用记录";
-                PublishNow();
+                try
+                {
+                    var req = JsonConvert.DeserializeObject<RenameTemplateDto>(json);
+                    if (req != null && StyleTemplateStore.Rename(m_StyleTemplates, req.Id, req.Name))
+                    {
+                        SaveUiPrefs();
+                        m_Toast = $"模板已重命名为「{req.Name.Trim()}」";
+                        PublishNow();
+                    }
+                }
+                catch { }
+            }));
+
+            AddBinding(new TriggerBinding<string>("JunctionMarkings", "deleteStyleTemplate", id =>
+            {
+                if (StyleTemplateStore.Delete(m_StyleTemplates, id, out string removedName))
+                {
+                    SaveUiPrefs();
+                    m_Toast = string.IsNullOrEmpty(removedName) ? "已删除标线模板" : $"已删除模板「{removedName}」";
+                    PublishNow();
+                }
             }));
 
             AddBinding(new TriggerBinding("JunctionMarkings", "exportLangTemplate", () =>
@@ -690,7 +695,6 @@ namespace JunctionMarkings
                             }
                         }
                     }
-                    RecordRecentStyle(s, tool.SelectedCurveId, fromCommit: false);
                     PublishNow();
                 }
                 catch { }
@@ -753,6 +757,8 @@ namespace JunctionMarkings
                     tool.ActiveSymbolLength = req.Length;
                     if (req.YawOffsetDeg.HasValue)
                         tool.ActiveSymbolYawOffsetRad = req.YawOffsetDeg.Value * (float)(Math.PI / 180.0);
+                    if (req.RepeatCount.HasValue)
+                        tool.ActiveSymbolRepeatCount = req.RepeatCount.Value < 1 ? 1 : (req.RepeatCount.Value > 10 ? 10 : req.RepeatCount.Value);
                     PublishNow();
                 }
                 catch { }
@@ -896,14 +902,6 @@ namespace JunctionMarkings
             var tool = JunctionMarkingTool.Instance;
             var render = JunctionRenderSystem.Instance;
             if (tool == null || render == null) return;
-
-            if (!m_HookedToolCommit)
-            {
-                tool.StyleCommitted += OnToolStyleCommitted;
-                m_HookedToolCommit = true;
-            }
-            if (m_PrefsDirty && UnityEngine.Time.realtimeSinceStartup >= m_PrefsFlushAt)
-                SaveUiPrefs();
 
             bool inGame = GameManager.instance != null && GameManager.instance.gameMode == GameMode.Game;
             bool modeChanged = inGame != m_WasInGame;
@@ -1066,7 +1064,7 @@ namespace JunctionMarkings
                 CalibratedAnchorCount = ws?.AnchorOffsets.Count ?? 0,
                 SelectedFillerId = tool?.SelectedFillerId ?? "",
                 LineStyle = tool?.ActiveLineStyle,
-                RecentStyles = m_RecentStyles,
+                StyleTemplates = m_StyleTemplates,
                 FillerBrush = tool != null ? new FillerBrushDto
                 {
                     Kind = (int)tool.ActiveFillerKind,
@@ -1086,7 +1084,8 @@ namespace JunctionMarkings
                     Text = tool.ActiveSymbolText,
                     Width = tool.ActiveSymbolWidth,
                     Length = tool.ActiveSymbolLength,
-                    YawOffsetDeg = (float)Math.Round(tool.ActiveSymbolYawOffsetRad * 180.0 / Math.PI)
+                    YawOffsetDeg = (float)Math.Round(tool.ActiveSymbolYawOffsetRad * 180.0 / Math.PI),
+                    RepeatCount = tool.ActiveSymbolRepeatCount
                 } : null,
                 Curves = curvesList,
                 Fillers = fillersList,
@@ -1124,6 +1123,7 @@ namespace JunctionMarkings
             public float Width = 1.6f;
             public float Length = 3.5f;
             public float? YawOffsetDeg;
+            public int? RepeatCount;
         }
 
         private sealed class RuleRangeDto
@@ -1156,10 +1156,16 @@ namespace JunctionMarkings
             public string Id = "";
         }
 
+        private sealed class RenameTemplateDto
+        {
+            public string Id = "";
+            public string Name = "";
+        }
+
         private sealed class UiPrefsDto
         {
             public string SeenWelcomeVersion = "";
-            public List<LineStyle> RecentStyles = new List<LineStyle>();
+            public List<SavedStyleTemplate> StyleTemplates = new List<SavedStyleTemplate>();
         }
 
         private string ResolveAutoRoadLabel(JunctionRenderSystem.JunctionEntry entry)

@@ -67,6 +67,7 @@ namespace JunctionMarkings
         public float ActiveSymbolWidth = 1.6f;
         public float ActiveSymbolLength = 3.5f;
         public float ActiveSymbolYawOffsetRad = 0f;
+        public int ActiveSymbolRepeatCount = 1;
 
         public string StatusHint { get; private set; } = "点击任意路口、环岛或普通路段开始编辑";
         public int UiRevision { get; private set; }
@@ -259,12 +260,6 @@ namespace JunctionMarkings
         private string m_DragAnchorId = "";
         private string m_DragDetachedFromId = "";
         private int m_Seq = 1;
-        public event Action<LineStyle> StyleCommitted;
-        private void NotifyStyleCommitted(LineStyle style)
-        {
-            if (style != null && style.Kind != LineStyleKind.None)
-                StyleCommitted?.Invoke(style.Clone());
-        }
         private string NextId(JunctionWorkspace ws, string prefix) =>
             ws != null ? ws.AllocateId(prefix, ref m_Seq) : $"{prefix}_{m_Seq++}";
 
@@ -1339,8 +1334,8 @@ namespace JunctionMarkings
                     Vec3 targetPos = hovered != null ? hovered.Position : cursor;
                     bool sameArmMouth = hovered != null && startA.ArmIndex >= 0 && startA.ArmIndex == hovered.ArmIndex &&
                         startA.Kind != AnchorKind.Setback && hovered.Kind != AnchorKind.Setback;
-                    Vec2 d0 = startA.InwardDir.LengthSq > 1e-6f ? startA.InwardDir : (targetPos.XZ - startA.Position.XZ).Normalized();
-                    Vec2 d1 = hovered != null && hovered.InwardDir.LengthSq > 1e-6f ? hovered.InwardDir : (startA.Position.XZ - targetPos.XZ).Normalized();
+                    Vec2 d0 = startA.InwardDir;
+                    Vec2 d1 = hovered != null ? hovered.InwardDir : Vec2.Zero;
                     CubicBezier preview = (shift || sameArmMouth)
                         ? CubicBezier.Straight(startA.Position, targetPos)
                         : ws.ConnectAnchors(startA.Position, d0, targetPos, d1, 1f, 1f, out previewSource);
@@ -1457,7 +1452,6 @@ namespace JunctionMarkings
             SelectedStrokeCurveIds.Add(committed.Id);
             AutoSelectedJustDrawn = true;
             m_PendingStartAnchorId = null;
-            NotifyStyleCommitted(drawStyle);
             JunctionRenderSystem.Instance.MarkDirty(entry.Key);
             UiRevision++;
         }
@@ -1623,7 +1617,6 @@ namespace JunctionMarkings
                         AutoSelectedJustDrawn = true;
                         m_CorridorStartEdge = Entity.Null;
                         m_CorridorStartAnchorId = null;
-                        NotifyStyleCommitted(drawStyle);
                         JunctionRenderSystem.Instance.MarkDirty(entry.Key);
                         UiRevision++;
                     }
@@ -1697,7 +1690,6 @@ namespace JunctionMarkings
                     AutoSelectedJustDrawn = true;
                     m_CorridorStartEdge = Entity.Null;
                     m_CorridorStartAnchorId = null;
-                    NotifyStyleCommitted(drawStyle);
                     JunctionRenderSystem.Instance.MarkDirty(entry.Key);
                     UiRevision++;
                 }
@@ -1783,7 +1775,6 @@ namespace JunctionMarkings
 
             m_CorridorStartEdge = Entity.Null;
             m_CorridorStartAnchorId = null;
-            NotifyStyleCommitted(baseStyle);
             JunctionRenderSystem.Instance.MarkDirty(entry.Key);
             UiRevision++;
             return true;
@@ -2985,18 +2976,23 @@ namespace JunctionMarkings
             bool bendAlong = false;
             string snapDesc = "自由位置";
 
-            // Priority 1: Snap directly to green LaneCenter anchors with exact lane travel direction!
+            int repeatN = ActiveSymbolRepeatCount < 1 ? 1 : (ActiveSymbolRepeatCount > 10 ? 10 : ActiveSymbolRepeatCount);
+
+            // Priority 1 (single-symbol mode only): Snap directly to green LaneCenter anchors with exact lane travel direction!
             JunctionAnchor bestLaneAnchor = null;
-            float bestAnchorDist = 1.65f;
-            for (int i = 0; i < ws.Anchors.Count; i++)
+            if (repeatN == 1)
             {
-                JunctionAnchor a = ws.Anchors[i];
-                if (a.Kind != AnchorKind.LaneCenter) continue;
-                float d = Vec2.Distance(a.Position.XZ, cursor.XZ);
-                if (d < bestAnchorDist)
+                float bestAnchorDist = 1.65f;
+                for (int i = 0; i < ws.Anchors.Count; i++)
                 {
-                    bestAnchorDist = d;
-                    bestLaneAnchor = a;
+                    JunctionAnchor a = ws.Anchors[i];
+                    if (a.Kind != AnchorKind.LaneCenter) continue;
+                    float d = Vec2.Distance(a.Position.XZ, cursor.XZ);
+                    if (d < bestAnchorDist)
+                    {
+                        bestAnchorDist = d;
+                        bestLaneAnchor = a;
+                    }
                 }
             }
 
@@ -3012,9 +3008,9 @@ namespace JunctionMarkings
             }
             else
             {
-                // Priority 2: Snap to real CS2 CarLane trajectories inside junction/roundabout (exact vehicle driving direction!)
+                // Priority 2: Snap to real CS2 CarLane trajectories inside junction/roundabout/road segment (exact vehicle driving direction!)
                 LanePathHint bestLanePath = null;
-                float bestPathDist = 1.85f;
+                float bestPathDist = repeatN > 1 ? 2.25f : 1.85f;
                 float bestPathT = 0f;
                 for (int i = 0; i < ws.LanePaths.Count; i++)
                 {
@@ -3030,20 +3026,12 @@ namespace JunctionMarkings
                     }
                 }
 
-                if (bestLanePath != null)
+                // Priority 3: Snap to user-drawn curves (never snap to cross-road mouth_* chords!)
+                MarkingCurve bestUserCurve = null;
+                float bestCurveT = 0f;
+                if (bestLanePath == null)
                 {
-                    pos = bestLanePath.Curve.Evaluate(bestPathT);
-                    Vec2 tan = bestLanePath.Curve.TangentXZ(bestPathT);
-                    if (tan.LengthSq > 1e-6f)
-                        baseYaw = (float)Math.Atan2(tan.X, tan.Z);
-                    snapDesc = "已吸附车流行驶中心线";
-                }
-                else
-                {
-                    // Priority 3: Snap to user-drawn curves (never snap to cross-road mouth_* chords!)
-                    MarkingCurve bestUserCurve = null;
-                    float bestCurveDist = 1.8f;
-                    float bestCurveT = 0f;
+                    float bestCurveDist = repeatN > 1 ? 2.0f : 1.8f;
                     for (int i = 0; i < ws.Curves.Count; i++)
                     {
                         MarkingCurve c = ws.Curves[i];
@@ -3058,39 +3046,86 @@ namespace JunctionMarkings
                             bestCurveT = t;
                         }
                     }
+                }
 
-                    if (bestUserCurve != null)
+                // Evenly spaced multi-symbol placement along hovered road lane or custom curve!
+                if (repeatN > 1 && (bestLanePath != null || bestUserCurve != null))
+                {
+                    CubicBezier spanCurve = bestLanePath != null ? bestLanePath.Curve : bestUserCurve.Geometry;
+                    var placements = SymbolMeshGenerator.ComputeEvenlySpacedAlongCurve(spanCurve, repeatN, ActiveSymbolYawOffsetRad, entry.Surface);
+                    if (placements.Count > 0)
                     {
-                        pos = bestUserCurve.Geometry.Evaluate(bestCurveT);
-                        Vec2 tan = bestUserCurve.Geometry.TangentXZ(bestCurveT);
-                        if (tan.LengthSq > 1e-6f)
-                            baseYaw = (float)Math.Atan2(tan.X, tan.Z);
-                        hostCurveId = bestUserCurve.Id;
-                        hostT = bestCurveT;
-                        bendAlong = Math.Abs(ActiveSymbolYawOffsetRad) < 0.01f;
-                        snapDesc = "已吸附自定义标线";
+                        DrawBezierOverlay(overlay, entry.Surface, spanCurve, new Color(0.22f, 0.95f, 1f, 0.42f), 0.12f);
+                        for (int k = 0; k < placements.Count; k++)
+                            DrawSymbolArrowPreview(overlay, entry.Surface, placements[k].Position, placements[k].YawRad);
+
+                        float totalLen = placements[0].TotalLength;
+                        float spacing = totalLen / placements.Count;
+                        string laneKindDesc = bestLanePath != null ? "沿车道等分" : "沿标线等分";
+                        StatusHint = $"{laneKindDesc} {placements.Count} 枚（全长 {totalLen:0.1}m，间距 {spacing:0.1}m）— 左键一键放置（[ / ] 旋转）";
+
+                        if (!click) return;
+
+                        PushUndo(entry);
+                        bool attachCurve = bestLanePath == null && bestUserCurve != null;
+                        bool bendBatch = attachCurve && Math.Abs(ActiveSymbolYawOffsetRad) < 0.01f;
+                        string lastId = "";
+                        for (int k = 0; k < placements.Count; k++)
+                        {
+                            var pl = placements[k];
+                            var symItem = new MarkingSymbol
+                            {
+                                Id = NextId(ws, "sym"),
+                                Kind = ActiveSymbolKind,
+                                Color = ActiveSymbolColor,
+                                Text = ActiveSymbolText,
+                                HostCurveId = bendBatch ? bestUserCurve.Id : null,
+                                HostT = pl.T,
+                                Position = pl.Position,
+                                YawRad = pl.YawRad,
+                                Width = ActiveSymbolWidth,
+                                Length = ActiveSymbolLength,
+                                BendAlongCurve = bendBatch,
+                                Layer = 1
+                            };
+                            ws.Symbols.Add(symItem);
+                            lastId = symItem.Id;
+                        }
+                        SelectedSymbolId = lastId;
+                        JunctionRenderSystem.Instance.MarkDirty(entry.Key);
+                        UiRevision++;
+                        return;
                     }
+                }
+
+                if (bestLanePath != null)
+                {
+                    pos = bestLanePath.Curve.Evaluate(bestPathT);
+                    Vec2 tan = bestLanePath.Curve.TangentXZ(bestPathT);
+                    if (tan.LengthSq > 1e-6f)
+                        baseYaw = (float)Math.Atan2(tan.X, tan.Z);
+                    snapDesc = "已吸附车流行驶中心线";
+                }
+                else if (bestUserCurve != null)
+                {
+                    pos = bestUserCurve.Geometry.Evaluate(bestCurveT);
+                    Vec2 tan = bestUserCurve.Geometry.TangentXZ(bestCurveT);
+                    if (tan.LengthSq > 1e-6f)
+                        baseYaw = (float)Math.Atan2(tan.X, tan.Z);
+                    hostCurveId = bestUserCurve.Id;
+                    hostT = bestCurveT;
+                    bendAlong = Math.Abs(ActiveSymbolYawOffsetRad) < 0.01f;
+                    snapDesc = "已吸附自定义标线";
+                }
+                else if (repeatN > 1)
+                {
+                    snapDesc = $"移至任意车道或标线可等分 {repeatN} 枚（当前为自由单点）";
                 }
             }
 
             float yaw = baseYaw + ActiveSymbolYawOffsetRad;
             float y = entry.Surface != null ? entry.Surface.SampleY(pos.X, pos.Z, pos.Y) : pos.Y;
-            var center3 = new float3(pos.X, y + 0.05f, pos.Z);
-            var fwd = new float3(Mathf.Sin(yaw), 0f, Mathf.Cos(yaw));
-            var right = new float3(Mathf.Cos(yaw), 0f, -Mathf.Sin(yaw));
-            float halfLen = Math.Max(1.2f, ActiveSymbolLength * 0.5f);
-            float headW = Math.Max(0.65f, ActiveSymbolWidth * 0.52f);
-            float3 tailPt = center3 - fwd * halfLen;
-            float3 tipPt = center3 + fwd * halfLen;
-            float3 wingBase = tipPt - fwd * Math.Min(halfLen * 0.75f, 1.15f);
-
-            // Crisp directional arrow preview so tip & orientation are unmistakable before clicking!
-            var arrowCol = new Color(0.22f, 0.95f, 1f, 0.98f);
-            overlay.DrawLine(arrowCol, new Line3.Segment(tailPt, tipPt), 0.22f);
-            overlay.DrawLine(arrowCol, new Line3.Segment(tipPt, wingBase - right * headW), 0.22f);
-            overlay.DrawLine(arrowCol, new Line3.Segment(tipPt, wingBase + right * headW), 0.22f);
-            float cz = GetOverlayZoomScale(pos);
-            DrawRingOverlay(overlay, center3, 0.28f * cz, new Color(0.22f, 0.95f, 1f, 0.85f), 0.06f * cz);
+            DrawSymbolArrowPreview(overlay, entry.Surface, new Vec3(pos.X, y, pos.Z), yaw);
 
             StatusHint = $"{snapDesc} — 左键放置（[ / ] 旋转，或用面板按钮调朝向）";
 
@@ -3116,6 +3151,26 @@ namespace JunctionMarkings
             SelectedSymbolId = sym.Id;
             JunctionRenderSystem.Instance.MarkDirty(entry.Key);
             UiRevision++;
+        }
+
+        private void DrawSymbolArrowPreview(OverlayRenderSystem.Buffer overlay, SurfaceField surface, Vec3 pos, float yaw)
+        {
+            float y = surface != null ? surface.SampleY(pos.X, pos.Z, pos.Y) : pos.Y;
+            var center3 = new float3(pos.X, y + 0.05f, pos.Z);
+            var fwd = new float3(Mathf.Sin(yaw), 0f, Mathf.Cos(yaw));
+            var right = new float3(Mathf.Cos(yaw), 0f, -Mathf.Sin(yaw));
+            float halfLen = Math.Max(1.2f, ActiveSymbolLength * 0.5f);
+            float headW = Math.Max(0.65f, ActiveSymbolWidth * 0.52f);
+            float3 tailPt = center3 - fwd * halfLen;
+            float3 tipPt = center3 + fwd * halfLen;
+            float3 wingBase = tipPt - fwd * Math.Min(halfLen * 0.75f, 1.15f);
+
+            var arrowCol = new Color(0.22f, 0.95f, 1f, 0.98f);
+            overlay.DrawLine(arrowCol, new Line3.Segment(tailPt, tipPt), 0.22f);
+            overlay.DrawLine(arrowCol, new Line3.Segment(tipPt, wingBase - right * headW), 0.22f);
+            overlay.DrawLine(arrowCol, new Line3.Segment(tipPt, wingBase + right * headW), 0.22f);
+            float cz = GetOverlayZoomScale(pos);
+            DrawRingOverlay(overlay, center3, 0.28f * cz, new Color(0.22f, 0.95f, 1f, 0.85f), 0.06f * cz);
         }
 
         // -------------------- Helpers & Overlay Rendering --------------------

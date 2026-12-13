@@ -43,7 +43,9 @@ namespace JunctionMarkings.Tests
             TestHybridJunctionEdgeSerializationAndKey();
             TestApplyStyleToMultiRuleAndEmptyRuleId();
             TestUniqueIdAllocationAndDuplicateSaveHealing();
-            TestRecentStyleHistory();
+            TestStyleTemplateStore();
+            TestVanillaRoundaboutRingAnchorsAndRouting();
+            TestDiagonalExitArrows();
 
             Console.WriteLine($"=== Summary: {s_Passed} passed, {s_Failed} failed ===");
             return s_Failed == 0 ? 0 : 1;
@@ -1196,26 +1198,190 @@ namespace JunctionMarkings.Tests
                 $"Healed duplicate-ID workspace preserves exact narrow gore face without expanding (area={goreFace?.Area ?? 0f:0.0} m^2)");
         }
 
-        private static void TestRecentStyleHistory()
+        private static void TestStyleTemplateStore()
         {
-            var hist = new List<LineStyle>();
-            // 1. Rapid slider drag coalescing on same curve/kind updates slot #0 instead of spamming
-            RecentStyleHistory.Record(hist, new LineStyle { Kind = LineStyleKind.Dashed, Width = 0.16f, DashLength = 2.0f }, coalesceTop: false);
-            RecentStyleHistory.Record(hist, new LineStyle { Kind = LineStyleKind.Dashed, Width = 0.19f, DashLength = 3.2f, GapLength = 3.5f }, coalesceTop: true);
-            Check(hist.Count == 1 && Math.Abs(hist[0].Width - 0.19f) < 1e-4f && Math.Abs(hist[0].DashLength - 3.2f) < 1e-4f,
-                $"RecentStyleHistory coalesces slider drag on same kind (count={hist.Count}, w={hist[0].Width:0.00}, dash={hist[0].DashLength:0.0})");
+            var list = new List<SavedStyleTemplate>();
+            // 1. Save with custom name + blank-name fallback
+            var t1 = StyleTemplateStore.SaveOrUpdate(list, "高速出口粗虚线", new LineStyle { Kind = LineStyleKind.ThickDashed, Width = 0.36f, DashLength = 3.0f }, out bool upd1);
+            var t2 = StyleTemplateStore.SaveOrUpdate(list, "   ", new LineStyle { Kind = LineStyleKind.DoubleSolid, Color = MarkingColor.Yellow, Width = 0.16f }, out bool upd2);
+            Check(t1 != null && !upd1 && t1.Name == "高速出口粗虚线" && t2 != null && !upd2 && t2.Name == "模板 2" && list.Count == 2,
+                $"StyleTemplateStore saves custom & default-named templates (count={list.Count}, names={t1?.Name},{t2?.Name})");
 
-            // 2. Distinct presets stack newest-first up to 8 without duplicates
-            for (int i = 0; i < 10; i++)
-                RecentStyleHistory.Record(hist, new LineStyle { Kind = LineStyleKind.Solid, Width = 0.10f + i * 0.04f }, coalesceTop: false);
-            Check(hist.Count == RecentStyleHistory.DefaultMaxItems && Math.Abs(hist[0].Width - 0.46f) < 1e-4f,
-                $"RecentStyleHistory caps at {RecentStyleHistory.DefaultMaxItems} newest-first (count={hist.Count}, topW={hist[0].Width:0.00})");
+            // 2. Saving with an existing name updates in place and promotes to top without duplicating
+            var t1Upd = StyleTemplateStore.SaveOrUpdate(list, "高速出口粗虚线", new LineStyle { Kind = LineStyleKind.ThickDashed, Width = 0.45f, DashLength = 4.0f }, out bool upd3);
+            Check(upd3 && list.Count == 2 && list[0].Id == t1.Id && Math.Abs(list[0].Style.Width - 0.45f) < 1e-4f,
+                $"Saving same name overwrites in place without duplicates (count={list.Count}, topW={list[0].Style.Width:0.00})");
 
-            // 3. Reusing an older entry promotes it to #0 without duplicating
-            LineStyle older = hist[hist.Count - 1].Clone();
-            RecentStyleHistory.Record(hist, older, coalesceTop: false);
-            Check(hist.Count == RecentStyleHistory.DefaultMaxItems && Math.Abs(hist[0].Width - older.Width) < 1e-4f,
-                $"Reusing older preset promotes to #0 without duplicating (count={hist.Count}, topW={hist[0].Width:0.00})");
+            // 3. Rename & delete work cleanly
+            bool renamed = StyleTemplateStore.Rename(list, t2.Id, "主干道双黄线");
+            bool deleted = StyleTemplateStore.Delete(list, t1.Id, out string delName);
+            Check(renamed && deleted && delName == "高速出口粗虚线" && list.Count == 1 && list[0].Name == "主干道双黄线",
+                $"Rename and delete work cleanly (remaining={list.Count}, name={list[0].Name})");
+        }
+
+        private static void TestVanillaRoundaboutRingAnchorsAndRouting()
+        {
+            // Simulate a 4-arm vanilla CS2 roundabout (innerR = 8m, divider ring = 11.4m, arms at r = 18m)
+            var ws = new JunctionWorkspace
+            {
+                Key = "test_rb",
+                Center = Vec3.Zero,
+                Radius = 24f,
+                IsVanillaRoundabout = true,
+                RoundaboutInnerRadius = 8.0f
+            };
+            float[] armAngs = { -(float)Math.PI * 0.5f, 0f, (float)Math.PI * 0.5f, (float)Math.PI };
+            for (int i = 0; i < 4; i++)
+            {
+                float a = armAngs[i];
+                var seam = new Vec3((float)Math.Cos(a) * 18f, 0f, (float)Math.Sin(a) * 18f);
+                var inward = new Vec2(-(float)Math.Cos(a), -(float)Math.Sin(a));
+                ws.Arms.Add(new ArmInfo { ArmIndex = i, SeamCenter = seam, InwardDir = inward, TotalWidth = 10f });
+                ws.Anchors.Add(new JunctionAnchor
+                {
+                    Id = $"a{i}_0_0",
+                    Kind = AnchorKind.LaneDivider,
+                    ArmIndex = i,
+                    LaneSlot = 0,
+                    Position = seam,
+                    DefaultPosition = seam,
+                    InwardDir = inward
+                });
+            }
+            // Add a native SecondaryLane circular divider arc at r = 11.4m and a CCW (RHT) CarLane ring at r = 9.8m
+            float k90 = (4f / 3f) * (float)Math.Tan(Math.PI / 8.0);
+            ws.ReferenceCurves.Add(new ReferenceCurve
+            {
+                Priority = 0,
+                Curve = new CubicBezier(
+                    new Vec3(11.4f, 0, 0), new Vec3(11.4f, 0, 11.4f * k90),
+                    new Vec3(11.4f * k90, 0, 11.4f), new Vec3(0, 0, 11.4f))
+            });
+            ws.LanePaths.Add(new LanePathHint
+            {
+                Width = 3.2f,
+                IsRoundaboutRing = true,
+                Curve = new CubicBezier(
+                    new Vec3(9.8f, 0, 0), new Vec3(9.8f, 0, 9.8f * k90),
+                    new Vec3(9.8f * k90, 0, 9.8f), new Vec3(0, 0, 9.8f))
+            });
+
+            ws.PopulateVanillaRoundaboutRingAnchors(null);
+            var ringAnchors = ws.Anchors.FindAll(a => a.Id != null && a.Id.StartsWith("rb_r", StringComparison.Ordinal));
+            Check(ringAnchors.Count >= 16, $"Vanilla roundabout emits concentric ring anchors (count={ringAnchors.Count})");
+
+            // Find two anchors 90° apart on the r=11.4m ring (East & North)
+            JunctionAnchor eastRing = null, northRing = null;
+            for (int i = 0; i < ringAnchors.Count; i++)
+            {
+                JunctionAnchor a = ringAnchors[i];
+                float r = a.Position.XZ.Length;
+                if (Math.Abs(r - 11.4f) > 0.35f) continue;
+                if (a.Position.X > 10f && Math.Abs(a.Position.Z) < 1f) eastRing = a;
+                if (a.Position.Z > 10f && Math.Abs(a.Position.X) < 1f) northRing = a;
+            }
+            Check(eastRing != null && northRing != null, "Extracted ring anchors align to exact 11.4m SecondaryLane divider at East & North");
+
+            if (eastRing != null && northRing != null)
+            {
+                CubicBezier ringArc = ws.ConnectAnchors(eastRing.Position, eastRing.InwardDir, northRing.Position, northRing.InwardDir, 1f, 1f, out string src);
+                float maxRadErr = 0f;
+                for (int s = 0; s <= 16; s++)
+                {
+                    float r = ringArc.EvaluateXZ(s / 16f).Length;
+                    maxRadErr = Math.Max(maxRadErr, Math.Abs(r - 11.4f));
+                }
+                Check(src == "环岛同心圆弧" && maxRadErr < 0.05f,
+                    $"Same-ring 90° connection emits exact circular arc (src={src}, maxErr={maxRadErr:0.000}m)");
+            }
+
+            // South arm (0, -18) -> North arm (0, +18): MUST NOT spear through central tree island (r < 8.0m), skirts RHT East side (X > 0)!
+            JunctionAnchor southArm = ws.FindAnchor("a0_0_0");
+            JunctionAnchor northArm = ws.FindAnchor("a2_0_0");
+            CubicBezier snCurve = ws.ConnectAnchors(southArm.Position, southArm.InwardDir, northArm.Position, northArm.InwardDir, 1f, 1f, out string snSrc);
+            float minCenterDist = float.MaxValue;
+            for (int s = 0; s <= 20; s++)
+                minCenterDist = Math.Min(minCenterDist, snCurve.EvaluateXZ(s / 20f).Length);
+            Vec2 midPt = snCurve.EvaluateXZ(0.5f);
+            Check(minCenterDist >= ws.RoundaboutInnerRadius + 0.50f && midPt.X > ws.RoundaboutInnerRadius,
+                $"Opposite arm S->N skirts central island on RHT circulatory side (src={snSrc}, minR={minCenterDist:0.00}m, midX={midPt.X:0.00}m)");
+
+            // Arm-to-ring connection clears central island cleanly
+            if (eastRing != null)
+            {
+                CubicBezier entryArc = ws.ConnectAnchors(southArm.Position, southArm.InwardDir, eastRing.Position, eastRing.InwardDir, 1f, 1f, out string entrySrc);
+                float minEntryR = float.MaxValue;
+                for (int s = 0; s <= 16; s++)
+                    minEntryR = Math.Min(minEntryR, entryArc.EvaluateXZ(s / 16f).Length);
+                Check(minEntryR >= ws.RoundaboutInnerRadius + 0.30f,
+                    $"South arm -> East ring entry arc clears central island (src={entrySrc}, minR={minEntryR:0.00}m)");
+            }
+        }
+
+        private static void TestDiagonalExitArrows()
+        {
+            var surface = new SurfaceField(0f);
+            SymbolKind[] kinds =
+            {
+                SymbolKind.ArrowDiagonalRight,
+                SymbolKind.ArrowDiagonalLeft,
+                SymbolKind.ArrowStraightDiagonalRight,
+                SymbolKind.ArrowStraightDiagonalLeft
+            };
+
+            foreach (SymbolKind kind in kinds)
+            {
+                var set = new JunctionMeshSet();
+                var sym = new MarkingSymbol
+                {
+                    Id = "diag_" + (int)kind,
+                    Kind = kind,
+                    Color = MarkingColor.White,
+                    Position = Vec3.Zero,
+                    YawRad = 0f,
+                    Width = 1.6f,
+                    Length = 3.5f
+                };
+                SymbolMeshGenerator.EmitSymbol(sym, null, surface, set);
+                MeshData mesh = set.GetOrCreate(MarkingColor.White);
+                float minX = float.MaxValue, maxX = float.MinValue, maxZ = float.MinValue;
+                for (int i = 0; i < mesh.Positions.Count; i++)
+                {
+                    Vec3 v = mesh.Positions[i];
+                    if (v.X < minX) minX = v.X;
+                    if (v.X > maxX) maxX = v.X;
+                    if (v.Z > maxZ) maxZ = v.Z;
+                }
+                bool isRight = kind == SymbolKind.ArrowDiagonalRight || kind == SymbolKind.ArrowStraightDiagonalRight;
+                bool dirOk = isRight ? (maxX > 0.55f && maxZ > 1.4f) : (minX < -0.55f && maxZ > 1.4f);
+                Check(mesh.Indices.Count >= 60 && dirOk,
+                    $"{kind} emits crisp 45° diagonal mesh (tris={mesh.Indices.Count / 3}, x=[{minX:0.00}..{maxX:0.00}], maxZ={maxZ:0.00})");
+            }
+
+            // Evenly spaced lane arrow placement: straight 60m segment split x4 -> 7.5, 22.5, 37.5, 52.5m
+            var straight60 = CubicBezier.Straight(new Vec3(0, 0, 0), new Vec3(0, 0, 60));
+            var straightPlaced = SymbolMeshGenerator.ComputeEvenlySpacedAlongCurve(straight60, 4, 0f);
+            bool straightOk = straightPlaced.Count == 4 &&
+                              Math.Abs(straightPlaced[0].Position.Z - 7.5f) < 0.05f &&
+                              Math.Abs(straightPlaced[1].Position.Z - 22.5f) < 0.05f &&
+                              Math.Abs(straightPlaced[2].Position.Z - 37.5f) < 0.05f &&
+                              Math.Abs(straightPlaced[3].Position.Z - 52.5f) < 0.05f;
+            Check(straightOk, $"Straight 60m lane split x4 lands at exact 7.5/22.5/37.5/52.5m ({straightPlaced[0].Position.Z:0.0}/{straightPlaced[3].Position.Z:0.0})");
+
+            // Curved 90° quarter-circle ramp (r=30m) split x3 -> equal arc spacing & tangent rotates smoothly along curve
+            float k90 = (4f / 3f) * (float)Math.Tan(Math.PI / 8.0);
+            var rampArc = new CubicBezier(
+                new Vec3(0, 0, 0), new Vec3(0, 0, 30f * k90),
+                new Vec3(30f - 30f * k90, 0, 30f), new Vec3(30f, 0, 30f));
+            var arcPlaced = SymbolMeshGenerator.ComputeEvenlySpacedAlongCurve(rampArc, 3, 0f);
+            float d01 = Vec2.Distance(arcPlaced[0].Position.XZ, arcPlaced[1].Position.XZ);
+            float d12 = Vec2.Distance(arcPlaced[1].Position.XZ, arcPlaced[2].Position.XZ);
+            float yawDeg0 = arcPlaced[0].YawRad * (float)(180.0 / Math.PI);
+            float yawDeg1 = arcPlaced[1].YawRad * (float)(180.0 / Math.PI);
+            float yawDeg2 = arcPlaced[2].YawRad * (float)(180.0 / Math.PI);
+            Check(arcPlaced.Count == 3 && Math.Abs(d01 - d12) < 0.15f &&
+                  Math.Abs(yawDeg0 - 15f) < 2f && Math.Abs(yawDeg1 - 45f) < 2f && Math.Abs(yawDeg2 - 75f) < 2f,
+                $"Curved 90° ramp split x3 has equal spacing (d01={d01:0.0}m, d12={d12:0.0}m) & follows tangent ({yawDeg0:0}°/{yawDeg1:0}°/{yawDeg2:0}°)");
         }
     }
 }

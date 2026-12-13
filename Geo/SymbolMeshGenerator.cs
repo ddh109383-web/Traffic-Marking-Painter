@@ -24,6 +24,44 @@ namespace JunctionMarkings.Geo
             s_CjkFont = TrueTypeFont.TryLoadSystemFont(preferCjk: true) ?? s_LatinFont;
         }
 
+        public struct SymbolPlacement
+        {
+            public Vec3 Position;
+            public float YawRad;
+            public float T;
+            public float TotalLength;
+        }
+
+        /// <summary>
+        /// Computes N evenly arc-length spaced symbol placements along a lane or curve using centered equal cells
+        /// s_i = (i + 0.5) / N * totalLength so arrows never clip segment ends and stay seamlessly periodic across consecutive segments.
+        /// </summary>
+        public static List<SymbolPlacement> ComputeEvenlySpacedAlongCurve(
+            CubicBezier curve,
+            int count,
+            float yawOffsetRad,
+            SurfaceField surface = null)
+        {
+            var result = new List<SymbolPlacement>();
+            int n = count < 1 ? 1 : (count > 12 ? 12 : count);
+            var arc = new BezierArcTable(curve, 64);
+            float totalLen = arc.TotalLength;
+            if (totalLen < 0.5f) return result;
+
+            for (int i = 0; i < n; i++)
+            {
+                float s = ((i + 0.5f) / n) * totalLen;
+                float t = arc.TAtS(s);
+                Vec3 p = curve.Evaluate(t);
+                if (surface != null)
+                    p = new Vec3(p.X, surface.SampleY(p.X, p.Z, p.Y), p.Z);
+                Vec2 tan = curve.TangentXZ(t);
+                float yaw = (tan.LengthSq > 1e-6f ? (float)Math.Atan2(tan.X, tan.Z) : 0f) + yawOffsetRad;
+                result.Add(new SymbolPlacement { Position = p, YawRad = yaw, T = t, TotalLength = totalLen });
+            }
+            return result;
+        }
+
         public static void EmitSymbol(
             MarkingSymbol sym,
             JunctionWorkspace ws,
@@ -325,6 +363,69 @@ namespace JunctionMarkings.Geo
                     AddSmoothRibbon(pts, shaftHalf);
                     Vec2 endDir = (pts[pts.Count - 1] - pts[pts.Count - 2]).Normalized();
                     AddBarbedHead(p3 - endDir * (rHeadLen * 0.06f), endDir, headHalf * 0.90f, rHeadLen);
+                    break;
+                }
+
+                case SymbolKind.ArrowDiagonalRight:
+                case SymbolKind.ArrowDiagonalLeft:
+                {
+                    float s = kind == SymbolKind.ArrowDiagonalLeft ? -1f : 1f;
+                    const float invSqrt2 = 0.70710678f;
+                    Vec2 diagDir = new Vec2(s * invSqrt2, invSqrt2);
+
+                    float diagHeadLen = Math.Min(w * 0.46f, l * 0.30f);
+                    float diagHeadHw = Math.Min(w * 0.33f, l * 0.16f);
+                    float diagSpan = Math.Min(w * 0.42f, l * 0.28f);
+
+                    float stemX = -s * w * 0.22f;
+                    float neckZ = halfL - diagHeadLen * invSqrt2;
+                    float neckX = stemX + s * diagSpan;
+                    float cornerZ = neckZ - diagSpan;
+                    float bendStartZ = Math.Max(-halfL * 0.45f, cornerZ - diagSpan * 0.85f);
+
+                    var p0 = new Vec2(stemX, bendStartZ);
+                    var corner = new Vec2(stemX, cornerZ);
+                    var neck = new Vec2(neckX, neckZ);
+                    var p1 = Vec2.Lerp(p0, corner, 0.62f);
+                    var p2 = Vec2.Lerp(neck, corner, 0.62f);
+                    var p3 = neck + diagDir * (diagHeadLen * 0.06f);
+
+                    var pts = new List<Vec2>(14) { new Vec2(stemX, -halfL) };
+                    pts.AddRange(SampleCubic2D(p0, p1, p2, p3, 10));
+                    AddSmoothRibbon(pts, shaftHalf);
+                    AddBarbedHead(neck, diagDir, diagHeadHw, diagHeadLen);
+                    break;
+                }
+
+                case SymbolKind.ArrowStraightDiagonalRight:
+                case SymbolKind.ArrowStraightDiagonalLeft:
+                {
+                    float s = kind == SymbolKind.ArrowStraightDiagonalLeft ? -1f : 1f;
+                    const float invSqrt2 = 0.70710678f;
+                    Vec2 diagDir = new Vec2(s * invSqrt2, invSqrt2);
+
+                    float stemX = -s * w * 0.20f;
+                    float straightHeadLen = l * 0.33f;
+                    float straightNeckZ = halfL - straightHeadLen;
+                    AddRect(stemX - shaftHalf, -halfL, stemX + shaftHalf, straightNeckZ + straightHeadLen * 0.08f);
+                    AddBarbedHead(new Vec2(stemX, straightNeckZ), new Vec2(0f, 1f), headHalf * 0.86f, straightHeadLen);
+
+                    float bHeadLen = Math.Min(w * 0.38f, l * 0.24f);
+                    float bHeadHw = Math.Min(w * 0.27f, l * 0.135f);
+                    float bSpan = Math.Min(w * 0.36f, l * 0.20f);
+                    float branchStartZ = -0.34f * l;
+                    float branchCornerZ = -0.14f * l;
+
+                    var bp0 = new Vec2(stemX, branchStartZ);
+                    var bCorner = new Vec2(stemX, branchCornerZ);
+                    var bNeck = new Vec2(stemX + s * bSpan, branchCornerZ + bSpan);
+                    var bp1 = Vec2.Lerp(bp0, bCorner, 0.62f);
+                    var bp2 = Vec2.Lerp(bNeck, bCorner, 0.62f);
+                    var bp3 = bNeck + diagDir * (bHeadLen * 0.06f);
+
+                    var branch = SampleCubic2D(bp0, bp1, bp2, bp3, 10);
+                    AddSmoothRibbon(branch, shaftHalf * 0.90f);
+                    AddBarbedHead(bNeck, diagDir, bHeadHw, bHeadLen);
                     break;
                 }
             }

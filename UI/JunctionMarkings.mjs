@@ -176,7 +176,11 @@ const SYMBOL_CATS = [
       { id: 2, label: '右转' },
       { id: 3, label: '直左' },
       { id: 4, label: '直右' },
-      { id: 6, label: '掉头' }
+      { id: 6, label: '掉头' },
+      { id: 17, label: '左斜出 45°' },
+      { id: 16, label: '右斜出 45°' },
+      { id: 19, label: '直+左斜' },
+      { id: 18, label: '直+右斜' }
     ]
   },
   {
@@ -203,7 +207,8 @@ const SYMBOL_CATS = [
 const SYMBOL_KIND_NAMES = {
   0: '直行', 1: '左转', 2: '右转', 3: '直左', 4: '直右', 5: '左右',
   6: '掉头', 7: '左合流', 8: '右合流', 9: '环岛直', 10: '环岛左',
-  11: '倒三角让行', 12: '矢量文字', 13: '菱形预告 ◇', 14: '单枚 > 箭头', 15: '徐行双三角'
+  11: '倒三角让行', 12: '矢量文字', 13: '菱形预告 ◇', 14: '单枚 > 箭头', 15: '徐行双三角',
+  16: '右斜出 45°', 17: '左斜出 45°', 18: '直+右斜', 19: '直+左斜'
 };
 
 function colorHex(id) {
@@ -394,14 +399,22 @@ const STYLES = `
 .jm-adv-pill svg{margin-left:3rem;flex-shrink:0}
 .jm-adv-body{padding:6rem 8rem 8rem;border-top:1rem solid #dcd2f5;background:#faf8ff}
 .jm-recent-box{margin-bottom:6rem;padding-bottom:6rem;border-bottom:1rem dashed #d4caf2}
-.jm-recent-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:4rem;font-size:11rem;font-weight:700;color:#5b4b8a}
-.jm-recent-clear{padding:1rem 6rem;border:1rem solid #d4caf2;border-radius:999rem;background:transparent;color:#7a709e;font-size:10rem}
-.jm-recent-clear:hover{border-color:#7a5fd6;color:#4b33b0}
-.jm-recent-chips{display:flex;flex-wrap:wrap;margin:0 -2rem}
-.jm-rchip{display:inline-flex;align-items:center;margin:2rem;padding:3rem 7rem;border:1rem solid #d4caf2;border-radius:999rem;background:#ffffff;color:#2e2550;font-size:10.5rem;font-weight:600;max-width:100%}
-.jm-rchip:hover{border-color:#7a5fd6;background:#ece5fc;color:#4b33b0}
-.jm-rchip-dot{width:8rem;height:8rem;border-radius:50%;border:1rem solid rgba(0,0,0,0.22);margin-right:4rem;flex-shrink:0}
-.jm-rchip-meta{margin-left:4rem;color:#7a709e;font-weight:500;font-size:10rem}
+.jm-recent-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:5rem;font-size:11rem;font-weight:700;color:#5b4b8a}
+.jm-tpl-bar{display:flex;align-items:center;margin-bottom:6rem}
+.jm-tpl-input{flex:1;min-width:0;padding:4rem 8rem;border:1rem solid #cfc4f0;border-radius:7rem;background:#ffffff;color:#2e2550;font-family:var(--fontFamily);font-size:11.5rem;outline:none}
+.jm-tpl-input:focus{border-color:#7a5fd6}
+.jm-tpl-save{margin-left:5rem;padding:4.5rem 10rem;border:0;border-radius:7rem;background:#7a5fd6;color:#ffffff;font-size:11rem;font-weight:700;white-space:nowrap;flex-shrink:0}
+.jm-tpl-save:hover{background:#8d73e3}
+.jm-recent-chips{display:flex;flex-wrap:wrap;margin:0 -2.5rem}
+.jm-tpl-chip{display:inline-flex;align-items:center;margin:2.5rem;border:1rem solid #d4caf2;border-radius:999rem;background:#ffffff;overflow:hidden;max-width:100%}
+.jm-tpl-chip:hover{border-color:#7a5fd6}
+.jm-tpl-main{display:inline-flex;align-items:center;padding:3.5rem 7rem 3.5rem 8rem;border:0;background:transparent;color:#2e2550;font-size:11rem;font-weight:600;max-width:260rem}
+.jm-tpl-main:hover{background:#ece5fc;color:#4b33b0}
+.jm-tpl-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.jm-rchip-dot{width:8rem;height:8rem;border-radius:50%;border:1rem solid rgba(0,0,0,0.22);margin-right:5rem;flex-shrink:0}
+.jm-tpl-act{display:inline-flex;align-items:center;justify-content:center;width:19rem;height:21rem;padding:0;border:0;border-left:1rem solid #ece5fa;background:transparent;color:#8a80ad;font-size:11rem;flex-shrink:0}
+.jm-tpl-act:hover{background:#ece5fc;color:#4b33b0}
+.jm-tpl-act[data-del="1"]:hover{background:#fde4e9;color:#b4373f}
 .jm-recent-empty{margin:0;font-size:10.5rem;color:#8a80ad}
 
 /* Compact Capsule Toggles */
@@ -566,12 +579,18 @@ const STYLES = `
 .jm-theme-vanilla .jm-adv-body{background:#0b1119;border-top-color:#1e2b3c}
 .jm-theme-vanilla .jm-recent-box{border-bottom-color:#1e2b3c}
 .jm-theme-vanilla .jm-recent-head{color:#8da2b8}
-.jm-theme-vanilla .jm-recent-clear{border-color:#2b3d54;color:#7d91a8}
-.jm-theme-vanilla .jm-recent-clear:hover{border-color:#22d3ee;color:#22d3ee}
-.jm-theme-vanilla .jm-rchip{background:#131b26;border-color:#2b3d54;color:#e6edf5}
-.jm-theme-vanilla .jm-rchip:hover{background:#0e2a38;border-color:#22d3ee;color:#22d3ee}
+.jm-theme-vanilla .jm-tpl-input{background:#131b26;border-color:#2b3d54;color:#e6edf5}
+.jm-theme-vanilla .jm-tpl-input:focus{border-color:#22d3ee}
+.jm-theme-vanilla .jm-tpl-save{background:#0e2a38;border:1rem solid #22d3ee;color:#22d3ee}
+.jm-theme-vanilla .jm-tpl-save:hover{background:#13384a}
+.jm-theme-vanilla .jm-tpl-chip{background:#131b26;border-color:#2b3d54}
+.jm-theme-vanilla .jm-tpl-chip:hover{border-color:#22d3ee}
+.jm-theme-vanilla .jm-tpl-main{color:#e6edf5}
+.jm-theme-vanilla .jm-tpl-main:hover{background:#0e2a38;color:#22d3ee}
 .jm-theme-vanilla .jm-rchip-dot{border-color:rgba(255,255,255,0.32)}
-.jm-theme-vanilla .jm-rchip-meta{color:#8da2b8}
+.jm-theme-vanilla .jm-tpl-act{border-left-color:#1e2b3c;color:#7d91a8}
+.jm-theme-vanilla .jm-tpl-act:hover{background:#0e2a38;color:#22d3ee}
+.jm-theme-vanilla .jm-tpl-act[data-del="1"]:hover{background:#2d151d;color:#fb7185}
 .jm-theme-vanilla .jm-recent-empty{color:#6f8399}
 
 .jm-theme-vanilla .jm-cap{background:#131b26;border-color:#1e2b3c}
@@ -717,6 +736,10 @@ function symPaths(kind, hex) {
     h('polygon', { key: 'a', ...p, strokeWidth: 2.0, points: '5,4 23,4 14,21' }),
     h('polygon', { key: 'b', ...p, strokeWidth: 1.5, points: '9.5,7.2 18.5,7.2 14,15.5' })
   ];
+  if (kind === 16) return [h('path', { key: 'a', ...p, d: 'M10 21V14.5Q10 12.5 12 10.5L18.5 4M13.5 4H18.5V9' })];
+  if (kind === 17) return [h('path', { key: 'a', ...p, d: 'M18 21V14.5Q18 12.5 16 10.5L9.5 4M14.5 4H9.5V9' })];
+  if (kind === 18) return [h('path', { key: 'a', ...p, d: 'M10 21V4.5M6.8 7.7L10 4.5l3.2 3.2M10 17.5Q10 15.5 12 13.5L17.5 8M13.2 8H17.5V12.3' })];
+  if (kind === 19) return [h('path', { key: 'a', ...p, d: 'M18 21V4.5M14.8 7.7L18 4.5l3.2 3.2M18 17.5Q18 15.5 16 13.5L10.5 8M14.8 8H10.5V12.3' })];
   return [];
 }
 
@@ -903,6 +926,9 @@ function StudioPanel() {
   const [foldOpen, setFoldOpen] = useState(false);
   const [renameKey, setRenameKey] = useState('');
   const [renameDraft, setRenameDraft] = useState('');
+  const [tplName, setTplName] = useState('');
+  const [tplRenameId, setTplRenameId] = useState('');
+  const [tplRenameDraft, setTplRenameDraft] = useState('');
   const [importText, setImportText] = useState('');
   const [position, setPosition] = useState(null);
   const [dock, setDock] = useState(() => ({ top: 68, bottom: (window.innerHeight || 1080) - 118 }));
@@ -993,7 +1019,7 @@ function StudioPanel() {
 
   const ls = st.LineStyle || { Kind: 1, Color: 0, Width: 0.16, DashLength: 2, GapLength: 2, DoubleGap: 0.20, CrosswalkLength: 3, EndLaneWidth: 0, LateralOffset: 0, SharkBase: 0.5, SharkHeight: 0.65, SharkGap: 0.25, FlipSide: false, Layer: 1 };
   const fb = st.FillerBrush || { Kind: 1, Color: 0, BorderColor: 0, DrawBorder: true, BorderWidth: 0.18, StripeWidth: 0.4, StripeSpacing: 0.95, AngleDeg: 45, HeightOffset: 0 };
-  const sb = st.SymbolBrush || { Kind: 0, Color: 0, Text: 'BUS', Width: 1.6, Length: 3.5, YawOffsetDeg: 0 };
+  const sb = st.SymbolBrush || { Kind: 0, Color: 0, Text: 'BUS', Width: 1.6, Length: 3.5, YawOffsetDeg: 0, RepeatCount: 1 };
 
   const patchLine = patch => trigger('JunctionMarkings', 'setLineStyle', JSON.stringify({ ...ls, ...patch }));
   const patchFill = patch => trigger('JunctionMarkings', 'setFillerBrush', JSON.stringify({ ...fb, ...patch }));
@@ -1554,7 +1580,7 @@ function StudioPanel() {
                 h('span', { className: 'jm-adv-ic' }, TUNE_ICON),
                 h('span', { className: 'jm-adv-txt' },
                   h('strong', null, '精细微调参数'),
-                  h('small', null, '最近使用 / 横向偏移 / 终点渐变 / 0.2%裁剪 / 虚实间距')
+                  h('small', null, '模板保存 / 横向偏移 / 终点渐变 / 0.2%裁剪 / 虚实间距')
                 )
               ),
               h('span', { className: 'jm-adv-right' },
@@ -1564,10 +1590,11 @@ function StudioPanel() {
             ),
             advOpen && h('div', { className: 'jm-adv-body' },
               (() => {
-                const recents = st.RecentStyles || [];
-                const formatRecentMeta = r => {
+                const templates = st.StyleTemplates || [];
+                const formatTplTip = r => {
+                  if (!r) return '';
                   const wide = (r.Kind >= 13 && r.Kind <= 19) || r.Kind === 9 || r.Kind === 10;
-                  const parts = [];
+                  const parts = [tx(LINE_KIND_NAMES[r.Kind] || '标线')];
                   if (wide) {
                     const w0 = (r.CrosswalkLength || 3.2).toFixed(1);
                     parts.push(r.EndLaneWidth > 0.05 && Math.abs(r.EndLaneWidth - (r.CrosswalkLength || 3.2)) > 0.03
@@ -1579,31 +1606,83 @@ function StudioPanel() {
                   if (r.Kind === 2 || r.Kind === 4 || r.Kind === 5 || r.Kind === 6 || r.Kind === 7)
                     parts.push(`${(r.DashLength || 2).toFixed(1)}/${(r.GapLength || 2).toFixed(1)}`);
                   else if (r.Kind === 3)
-                    parts.push(`距${(r.DoubleGap || 0.2).toFixed(2)}`);
+                    parts.push(`${(r.DoubleGap || 0.2).toFixed(2)}m`);
                   if (Math.abs(r.LateralOffset || 0) >= 0.01)
                     parts.push(`${r.LateralOffset > 0 ? '+' : ''}${r.LateralOffset.toFixed(2)}m`);
                   return parts.join(' · ');
                 };
+                const commitSaveTpl = () => {
+                  trigger('JunctionMarkings', 'saveStyleTemplate', tplName);
+                  setTplName('');
+                };
+                const commitRenameTpl = () => {
+                  if (!tplRenameId) return;
+                  if (tplRenameDraft.trim())
+                    trigger('JunctionMarkings', 'renameStyleTemplate', JSON.stringify({ Id: tplRenameId, Name: tplRenameDraft.trim() }));
+                  setTplRenameId('');
+                  setTplRenameDraft('');
+                };
                 return h('div', { className: 'jm-recent-box' },
                   h('div', { className: 'jm-recent-head' },
-                    h('span', null, `最近使用 (${recents.length})`),
-                    recents.length > 0 && h('button', {
-                      type: 'button', className: 'jm-recent-clear',
-                      onClick: () => trigger('JunctionMarkings', 'clearRecentStyles')
-                    }, '清空')
+                    h('span', null, `模板保存 (${templates.length})`),
+                    h('span', { style: { fontWeight: 500, opacity: 0.78 } }, '跨存档永久复用')
                   ),
-                  recents.length === 0
-                    ? h('p', { className: 'jm-recent-empty' }, '画线或微调参数后自动记录，点选即可一键复用')
+                  h('div', { className: 'jm-tpl-bar' },
+                    h('input', {
+                      className: 'jm-tpl-input',
+                      value: tplName,
+                      placeholder: '输入模板名（如：高速粗虚线）',
+                      onKeyDown: e => {
+                        e.stopPropagation();
+                        if (e.key === 'Enter') commitSaveTpl();
+                      },
+                      onChange: e => setTplName(e.target.value)
+                    }),
+                    h('button', { type: 'button', className: 'jm-tpl-save', onClick: commitSaveTpl }, '保存当前')
+                  ),
+                  templates.length === 0
+                    ? h('p', { className: 'jm-recent-empty' }, '调好标线参数后输入名称点「保存当前」，即可随时一键套用')
                     : h('div', { className: 'jm-recent-chips' },
-                        recents.map((r, ri) => h('button', {
-                          key: ri, type: 'button', className: 'jm-rchip',
-                          onClick: () => trigger('JunctionMarkings', 'applyRecentStyle', ri)
-                        },
-                          h('span', { className: 'jm-rchip-dot', style: { background: colorHex(r.Color) } }),
-                          h('span', null, LINE_KIND_NAMES[r.Kind] || '标线'),
-                          h('span', { className: 'jm-rchip-meta' }, formatRecentMeta(r))
+                        templates.map(tpl => h('div', { key: tpl.Id, className: 'jm-tpl-chip' },
+                          h('button', {
+                            type: 'button', className: 'jm-tpl-main',
+                            title: formatTplTip(tpl.Style),
+                            onClick: () => trigger('JunctionMarkings', 'applyStyleTemplate', tpl.Id)
+                          },
+                            h('span', { className: 'jm-rchip-dot', style: { background: colorHex(tpl.Style?.Color ?? 0) } }),
+                            createElement('span', { className: 'jm-tpl-name' }, tpl.Name || '模板')
+                          ),
+                          h('button', {
+                            type: 'button', className: 'jm-tpl-act', title: '重命名模板',
+                            onClick: () => { setTplRenameId(tpl.Id); setTplRenameDraft(tpl.Name || ''); }
+                          }, svgIcon(10, h('path', { d: 'M16.5 3.5l4 4L7 21H3v-4L16.5 3.5z' }))),
+                          h('button', {
+                            type: 'button', className: 'jm-tpl-act', 'data-del': '1', title: '删除此模板',
+                            onClick: () => {
+                              if (tplRenameId === tpl.Id) setTplRenameId('');
+                              trigger('JunctionMarkings', 'deleteStyleTemplate', tpl.Id);
+                            }
+                          }, '×')
                         ))
-                      )
+                      ),
+                  tplRenameId && h('div', { className: 'jm-tpl-bar', style: { marginTop: '5rem', marginBottom: 0 } },
+                    h('input', {
+                      className: 'jm-tpl-input',
+                      value: tplRenameDraft,
+                      placeholder: '输入新的模板名称',
+                      onKeyDown: e => {
+                        e.stopPropagation();
+                        if (e.key === 'Enter') commitRenameTpl();
+                        else if (e.key === 'Escape') { setTplRenameId(''); setTplRenameDraft(''); }
+                      },
+                      onChange: e => setTplRenameDraft(e.target.value)
+                    }),
+                    h('button', { type: 'button', className: 'jm-tpl-save', onClick: commitRenameTpl }, '确定'),
+                    h('button', {
+                      type: 'button', className: 'jm-mini-btn', style: { marginLeft: '4rem' },
+                      onClick: () => { setTplRenameId(''); setTplRenameDraft(''); }
+                    }, '取消')
+                  )
                 );
               })(),
               (isShutoFull || isShoulderHatch) && h(CompactSlider, {
@@ -1826,6 +1905,12 @@ function StudioPanel() {
           h('button', { type: 'button', onClick: () => patchSym({ YawOffsetDeg: ((sb.YawOffsetDeg || 0) + 180) % 360 }) }, '反向 180°'),
           h('button', { type: 'button', 'aria-pressed': Math.abs(sb.YawOffsetDeg || 0) < 1, onClick: () => patchSym({ YawOffsetDeg: 0 }) }, `顺车道 (${Math.round(sb.YawOffsetDeg || 0)}°)`)
         ),
+        h(CompactSlider, {
+          key: 'srep', label: '路段等分数量', value: Math.max(1, Math.min(10, Math.round(sb.RepeatCount || 1))),
+          min: 1, max: 10, step: 1, homeValue: 1,
+          format: v => Math.round(v) <= 1 ? '单枚' : `等分 ${Math.round(v)} 个`,
+          onChange: v => patchSym({ RepeatCount: Math.max(1, Math.min(10, Math.round(v))) })
+        }),
         h(CompactSlider, {
           key: 'ssz', label: '符号 / 标字长度', value: sb.Length || 3.5, min: 1.5, max: 6.5, step: 0.25, homeValue: 3.5,
           format: v => `${v.toFixed(1)} m`, onChange: v => patchSym({ Length: v, Width: +(v * 0.46).toFixed(2) })

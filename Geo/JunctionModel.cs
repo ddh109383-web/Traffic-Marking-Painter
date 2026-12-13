@@ -192,9 +192,13 @@ namespace JunctionMarkings.Geo
         ArrowRoundaboutLeft = 10,
         YieldTriangle = 11,
         Text = 12,
-        DiamondAhead = 13,        // Japanese/Chinese crosswalk/hazard ahead hollow elongated diamond (◇)
-        ChevronArrowSingle = 14,  // Standalone bold '>' directional ramp chevron arrow
-        SlowTriangle = 15         // Japanese double-outline slow/yield triangle (徐行/减速)
+        DiamondAhead = 13,              // Japanese/Chinese crosswalk/hazard ahead hollow elongated diamond (◇)
+        ChevronArrowSingle = 14,        // Standalone bold '>' directional ramp chevron arrow
+        SlowTriangle = 15,              // Japanese double-outline slow/yield triangle (徐行/减速)
+        ArrowDiagonalRight = 16,        // 45° diagonal up-right highway off-ramp exit arrow
+        ArrowDiagonalLeft = 17,         // 45° diagonal up-left highway off-ramp exit arrow
+        ArrowStraightDiagonalRight = 18,// Straight + 45° diagonal up-right split highway exit arrow
+        ArrowStraightDiagonalLeft = 19  // Straight + 45° diagonal up-left split highway exit arrow
     }
 
     public sealed class MarkingSymbol
@@ -333,6 +337,14 @@ namespace JunctionMarkings.Geo
                     else if (Vec2.Dot(na, -abDir) > 0.55f && Vec2.Dot(nd, -abDir) > 0.55f)
                         dirA = -na;
                 }
+            }
+
+            // 0. Vanilla Roundabout ring-to-ring & arm-to-ring exact circular/tangential routing
+            if (IsVanillaRoundabout && RoundaboutInnerRadius > 1.0f &&
+                TryConnectVanillaRoundaboutRing(posA, dirA, posD, dirD, clampedStart, clampedEnd, out CubicBezier rbRingCurve, out string rbSource))
+            {
+                matchSource = rbSource;
+                return rbRingCurve;
             }
 
             // 1. Direct match to native CS2 SecondaryNetLane (Priority 0: exact vanilla junction dashed/solid marking!)
@@ -499,8 +511,392 @@ namespace JunctionMarkings.Geo
                 }
             }
 
+            Vec2 fallbackDirA = dirA.LengthSq > 1e-6f ? dirA : (posD.XZ - posA.XZ).Normalized();
+            Vec2 fallbackDirD = dirD.LengthSq > 1e-6f ? dirD : (posA.XZ - posD.XZ).Normalized();
+            CubicBezier fallbackCurve = CubicBezier.Connect(posA, fallbackDirA, posD, fallbackDirD, startScale, endScale);
+
+            // Guard vanilla roundabouts against cutting straight through the central tree island!
+            if (IsVanillaRoundabout && RoundaboutInnerRadius > 1.0f &&
+                MinDistanceToCenterXZ(fallbackCurve, Center.XZ) < RoundaboutInnerRadius + 0.55f &&
+                TryBuildRoundaboutSkirtCurve(posA, posD, clampedStart, clampedEnd, out CubicBezier skirted))
+            {
+                matchSource = "环岛绕岛平滑拟合";
+                return skirted;
+            }
+
             matchSource = "CS2原版FitCurve";
-            return CubicBezier.Connect(posA, dirA, posD, dirD, startScale, endScale);
+            return fallbackCurve;
+        }
+
+        /// <summary>
+        /// Determines the roundabout circulatory traffic spin sign (+1 = CCW / right-hand traffic, -1 = CW / left-hand traffic)
+        /// from live CS2 CarLane paths inside this roundabout, defaulting to +1 (CCW / RHT).
+        /// </summary>
+        public float GetRoundaboutSpinSign()
+        {
+            double vote = 0.0;
+            Vec2 c = Center.XZ;
+            for (int i = 0; i < LanePaths.Count; i++)
+            {
+                CubicBezier b = LanePaths[i].Curve;
+                Vec2 mid = b.EvaluateXZ(0.5f);
+                Vec2 rad = mid - c;
+                if (rad.Length < Math.Max(1.0f, RoundaboutInnerRadius * 0.85f)) continue;
+                Vec2 tan = b.TangentXZ(0.5f);
+                if (tan.LengthSq < 1e-4f) continue;
+                vote += Vec2.Cross(rad.Normalized(), tan.Normalized());
+            }
+            return vote < -0.25 ? -1f : 1f;
+        }
+
+        private static float WrapAngleRad(double rad)
+        {
+            while (rad <= -Math.PI) rad += Math.PI * 2.0;
+            while (rad > Math.PI) rad -= Math.PI * 2.0;
+            return (float)rad;
+        }
+
+        private static float MinDistanceToCenterXZ(in CubicBezier b, Vec2 center)
+        {
+            float minD = float.MaxValue;
+            const int samples = 16;
+            for (int i = 0; i <= samples; i++)
+            {
+                float d = Vec2.Distance(b.EvaluateXZ(i / (float)samples), center);
+                if (d < minD) minD = d;
+            }
+            return minD;
+        }
+
+        private bool TryConnectVanillaRoundaboutRing(
+            Vec3 posA, Vec2 dirA, Vec3 posD, Vec2 dirD,
+            float clampedStart, float clampedEnd,
+            out CubicBezier curve, out string source)
+        {
+            curve = default;
+            source = null;
+
+            Vec2 c = Center.XZ;
+            Vec2 vA = posA.XZ - c;
+            Vec2 vD = posD.XZ - c;
+            float rA = vA.Length;
+            float rD = vD.Length;
+            float innerR = RoundaboutInnerRadius;
+            if (rA < innerR - 0.5f || rD < innerR - 0.5f) return false;
+
+            Vec2 radA = vA * (1f / Math.Max(1e-4f, rA));
+            Vec2 radD = vD * (1f / Math.Max(1e-4f, rD));
+            bool hasDirA = dirA.LengthSq > 1e-4f;
+            bool hasDirD = dirD.LengthSq > 1e-4f;
+            // Ring anchors have zero InwardDir; CurvePoints on ring arcs have tangential InwardDir (perp to radial).
+            // Arm mouth anchors point radially straight into the center (Dot(dir, -rad) > 0.65).
+            bool ringLikeA = !hasDirA || Math.Abs(Vec2.Dot(dirA.Normalized(), radA)) < 0.45f;
+            bool ringLikeD = !hasDirD || Math.Abs(Vec2.Dot(dirD.Normalized(), radD)) < 0.45f;
+
+            if (!ringLikeA && !ringLikeD)
+                return false;
+
+            double angA = Math.Atan2(vA.Z, vA.X);
+            double angD = Math.Atan2(vD.Z, vD.X);
+            float delta = WrapAngleRad(angD - angA);
+            if (Math.Abs(delta) < 0.04f)
+                return false;
+
+            // Near-180° opposite ring anchors: pick the roundabout's natural circulatory traffic side
+            if (Math.Abs(delta) > 2.95f)
+                delta = GetRoundaboutSpinSign() * (float)Math.PI;
+
+            float sideSign = delta >= 0f ? 1f : -1f;
+            // Exact unit circular tangents: at A moving along sweep, at D pointing back into sweep
+            Vec2 tanA = new Vec2(-radA.Z, radA.X) * sideSign;
+            Vec2 tanD = new Vec2(-radD.Z, radD.X) * (-sideSign);
+
+            // Case A: Both anchors lie on (or nearly on) the same concentric circulatory ring -> exact circular cubic Bezier arc!
+            if (ringLikeA && ringLikeD && Math.Abs(rA - rD) <= 0.90f)
+            {
+                float k = (4f / 3f) * (float)Math.Tan(Math.Abs(delta) * 0.25);
+                float lenA = rA * k * clampedStart;
+                float lenD = rD * k * clampedEnd;
+                Vec3 b = new Vec3(posA.X + tanA.X * lenA, posA.Y + (posD.Y - posA.Y) * (1f / 3f), posA.Z + tanA.Z * lenA);
+                Vec3 cc = new Vec3(posD.X + tanD.X * lenD, posA.Y + (posD.Y - posA.Y) * (2f / 3f), posD.Z + tanD.Z * lenD);
+                curve = new CubicBezier(posA, b, cc, posD);
+                source = "环岛同心圆弧";
+                return true;
+            }
+
+            // Case B: One arm anchor + one ring anchor (or two different rings) -> tangential merge/diverge onto the ring!
+            Vec2 useDirA = ringLikeA ? tanA : dirA.Normalized();
+            Vec2 useDirD = ringLikeD ? tanD : dirD.Normalized();
+            CubicBezier cand = CubicBezier.Connect(posA, useDirA, posD, useDirD, clampedStart, clampedEnd);
+            if (MinDistanceToCenterXZ(cand, c) >= innerR + 0.35f)
+            {
+                curve = cand;
+                source = ringLikeA && ringLikeD ? "环岛跨环平滑拟合" : "环岛入环平滑拟合";
+                return true;
+            }
+
+            if (TryBuildRoundaboutSkirtCurve(posA, posD, clampedStart, clampedEnd, out curve))
+            {
+                source = "环岛绕岛平滑拟合";
+                return true;
+            }
+            return false;
+        }
+
+        private bool TryBuildRoundaboutSkirtCurve(
+            Vec3 posA, Vec3 posD,
+            float clampedStart, float clampedEnd,
+            out CubicBezier curve)
+        {
+            curve = default;
+            Vec2 c = Center.XZ;
+            Vec2 vA = posA.XZ - c;
+            Vec2 vD = posD.XZ - c;
+            float rA = vA.Length;
+            float rD = vD.Length;
+            float innerR = RoundaboutInnerRadius;
+            if (rA < 0.5f || rD < 0.5f) return false;
+
+            Vec2 radA = vA * (1f / rA);
+            Vec2 radD = vD * (1f / rD);
+            double angA = Math.Atan2(vA.Z, vA.X);
+            double angD = Math.Atan2(vD.Z, vD.X);
+            float delta = WrapAngleRad(angD - angA);
+            // Opposite arms (~180°): skirt around the circulatory traffic side (RHT -> CCW / East for S->N)
+            if (Math.Abs(delta) > 2.65f)
+                delta = GetRoundaboutSpinSign() * Math.Max(Math.Abs(delta), (float)Math.PI * 0.92f);
+            if (Math.Abs(delta) < 0.08f) return false;
+
+            float sideSign = delta >= 0f ? 1f : -1f;
+            Vec2 tanA = new Vec2(-radA.Z, radA.X) * sideSign;
+            Vec2 tanD = new Vec2(-radD.Z, radD.X) * (-sideSign);
+
+            float minArmR = Math.Min(rA, rD);
+            float rArc = Math.Max(innerR + 1.60f, Math.Min(minArmR * 0.80f, innerR + 4.5f));
+            float k = (4f / 3f) * (float)Math.Tan(Math.Abs(delta) * 0.25);
+
+            for (int iter = 0; iter < 4; iter++)
+            {
+                Vec2 arcP0 = c + radA * rArc;
+                Vec2 arcP3 = c + radD * rArc;
+                Vec2 arcB = arcP0 + tanA * (rArc * k);
+                Vec2 arcC = arcP3 + tanD * (rArc * k);
+
+                Vec2 hA = (arcB - posA.XZ) * clampedStart;
+                Vec2 hD = (arcC - posD.XZ) * clampedEnd;
+                Vec3 b = new Vec3(posA.X + hA.X, posA.Y + (posD.Y - posA.Y) * (1f / 3f), posA.Z + hA.Z);
+                Vec3 cc = new Vec3(posD.X + hD.X, posA.Y + (posD.Y - posA.Y) * (2f / 3f), posD.Z + hD.Z);
+                CubicBezier cand = new CubicBezier(posA, b, cc, posD);
+                if (MinDistanceToCenterXZ(cand, c) >= innerR + 0.55f || iter == 3)
+                {
+                    curve = cand;
+                    return true;
+                }
+                rArc += 1.25f;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Emits deterministic concentric ring anchors (rb_r{ring}_{ang}) around a vanilla CS2 roundabout
+        /// aligned to real live SecondaryLane / CarLane circulatory ring radii so players can draw exact
+        /// circular ring markings and smooth arm-to-ring transitions without cutting through the central island.
+        /// </summary>
+        public void PopulateVanillaRoundaboutRingAnchors(SurfaceField surface = null)
+        {
+            if (!IsVanillaRoundabout || RoundaboutInnerRadius <= 1.2f) return;
+
+            Vec2 c = Center.XZ;
+            float innerR = RoundaboutInnerRadius;
+
+            float armDistSum = 0f;
+            int armDistCnt = 0;
+            for (int i = 0; i < Arms.Count; i++)
+            {
+                float d = Vec2.Distance(Arms[i].SeamCenter.XZ, c);
+                if (d > innerR + 1.0f) { armDistSum += d; armDistCnt++; }
+            }
+            float maxAllowedR = armDistCnt > 0 ? (armDistSum / armDistCnt) - 0.30f : innerR + 11.5f;
+            if (maxAllowedR < innerR + 0.6f) maxAllowedR = innerR + 6.0f;
+
+            // 1. Collect concentric ring radii from native SecondaryLane markings (priority 0) & CarLane rings
+            var rawRings = new List<(float Radius, AnchorKind Kind, int Priority)>();
+            for (int i = 0; i < ReferenceCurves.Count; i++)
+            {
+                if (ReferenceCurves[i].Priority != 0) continue;
+                CubicBezier b = ReferenceCurves[i].Curve;
+                if (b.EstimateLengthXZ(8) < 1.5f) continue;
+                float minR = float.MaxValue, maxR = 0f, sumR = 0f;
+                for (int k = 0; k <= 4; k++)
+                {
+                    float r = Vec2.Distance(b.EvaluateXZ(k * 0.25f), c);
+                    if (r < minR) minR = r;
+                    if (r > maxR) maxR = r;
+                    sumR += r;
+                }
+                if (minR >= innerR - 0.35f && maxR <= maxAllowedR && (maxR - minR) <= 0.60f)
+                    rawRings.Add((sumR * 0.2f, AnchorKind.LaneDivider, 0));
+            }
+
+            var carRingCenters = new List<(float Radius, float Width)>();
+            for (int i = 0; i < LanePaths.Count; i++)
+            {
+                CubicBezier b = LanePaths[i].Curve;
+                if (b.EstimateLengthXZ(8) < 2.0f) continue;
+                float minR = float.MaxValue, maxR = 0f, sumR = 0f;
+                for (int k = 0; k <= 4; k++)
+                {
+                    float r = Vec2.Distance(b.EvaluateXZ(k * 0.25f), c);
+                    if (r < minR) minR = r;
+                    if (r > maxR) maxR = r;
+                    sumR += r;
+                }
+                if (minR >= innerR - 0.10f && maxR <= maxAllowedR && (maxR - minR) <= 0.65f)
+                    carRingCenters.Add((sumR * 0.2f, Math.Max(2.2f, LanePaths[i].Width)));
+            }
+
+            // Cluster CarLane ring centers
+            carRingCenters.Sort((a, b) => a.Radius.CompareTo(b.Radius));
+            var mergedCarRings = new List<(float Radius, float Width)>();
+            for (int i = 0; i < carRingCenters.Count; i++)
+            {
+                var cr = carRingCenters[i];
+                if (mergedCarRings.Count > 0 && Math.Abs(cr.Radius - mergedCarRings[mergedCarRings.Count - 1].Radius) < 0.75f)
+                {
+                    var prev = mergedCarRings[mergedCarRings.Count - 1];
+                    mergedCarRings[mergedCarRings.Count - 1] = ((prev.Radius + cr.Radius) * 0.5f, Math.Max(prev.Width, cr.Width));
+                }
+                else
+                {
+                    mergedCarRings.Add(cr);
+                }
+            }
+
+            if (mergedCarRings.Count > 0)
+            {
+                float innerEdge = Math.Max(innerR + 0.22f, mergedCarRings[0].Radius - mergedCarRings[0].Width * 0.5f);
+                rawRings.Add((innerEdge, AnchorKind.RoadEdge, 1));
+                for (int i = 0; i + 1 < mergedCarRings.Count; i++)
+                {
+                    float gap = mergedCarRings[i + 1].Radius - mergedCarRings[i].Radius;
+                    if (gap >= 1.8f && gap <= 4.8f)
+                        rawRings.Add(((mergedCarRings[i].Radius + mergedCarRings[i + 1].Radius) * 0.5f, AnchorKind.LaneDivider, 1));
+                }
+                var lastCar = mergedCarRings[mergedCarRings.Count - 1];
+                float outerEdge = lastCar.Radius + lastCar.Width * 0.5f;
+                if (outerEdge <= maxAllowedR - 0.35f)
+                    rawRings.Add((outerEdge, AnchorKind.RoadEdge, 1));
+            }
+            else
+            {
+                rawRings.Add((innerR + 0.22f, AnchorKind.RoadEdge, 2));
+                if (rawRings.Count == 1 && innerR + 3.2f < maxAllowedR - 0.6f)
+                    rawRings.Add((innerR + 3.2f, AnchorKind.LaneDivider, 2));
+            }
+
+            // Always ensure an inner curb ring anchor exists near RoundaboutInnerRadius + 0.22m
+            bool hasInner = false;
+            for (int i = 0; i < rawRings.Count; i++)
+                if (Math.Abs(rawRings[i].Radius - (innerR + 0.22f)) < 0.85f) { hasInner = true; break; }
+            if (!hasInner)
+                rawRings.Add((innerR + 0.22f, AnchorKind.RoadEdge, 2));
+
+            // Cluster nearby ring radii within 0.72m (prefer lower priority number = exact native SecondaryLane)
+            rawRings.Sort((a, b) => a.Radius.CompareTo(b.Radius));
+            var rings = new List<(float Radius, AnchorKind Kind, int Priority, int Count)>();
+            for (int i = 0; i < rawRings.Count; i++)
+            {
+                var cand = rawRings[i];
+                if (rings.Count > 0 && Math.Abs(cand.Radius - rings[rings.Count - 1].Radius) < 0.72f)
+                {
+                    var prev = rings[rings.Count - 1];
+                    if (cand.Priority < prev.Priority)
+                        rings[rings.Count - 1] = (cand.Radius, cand.Kind, cand.Priority, 1);
+                    else if (cand.Priority == prev.Priority)
+                    {
+                        int n = prev.Count + 1;
+                        float avg = (prev.Radius * prev.Count + cand.Radius) / n;
+                        AnchorKind k = (prev.Kind == AnchorKind.RoadEdge || cand.Kind == AnchorKind.RoadEdge) && avg < innerR + 0.9f
+                            ? AnchorKind.RoadEdge
+                            : prev.Kind;
+                        rings[rings.Count - 1] = (avg, k, prev.Priority, n);
+                    }
+                }
+                else
+                {
+                    rings.Add((cand.Radius, cand.Kind, cand.Priority, 1));
+                }
+            }
+            if (rings.Count > 4) rings.RemoveRange(4, rings.Count - 4);
+
+            // 2. Build deterministic polar angles (at every arm azimuth + midpoints, subdividing any > 100° span)
+            var armAngles = new List<double>();
+            for (int i = 0; i < Arms.Count; i++)
+            {
+                Vec2 d = Arms[i].SeamCenter.XZ - c;
+                if (d.LengthSq > 1e-3f)
+                    armAngles.Add(Math.Atan2(d.Z, d.X));
+            }
+            armAngles.Sort();
+
+            var angles = new List<double>();
+            if (armAngles.Count >= 2)
+            {
+                for (int i = 0; i < armAngles.Count; i++)
+                {
+                    double a0 = armAngles[i];
+                    double a1 = i + 1 < armAngles.Count ? armAngles[i + 1] : armAngles[0] + Math.PI * 2.0;
+                    double span = a1 - a0;
+                    angles.Add(a0);
+                    if (span > 0.35)
+                    {
+                        int divs = span > 2.6 ? 4 : (span > 1.75 ? 3 : 2);
+                        for (int d = 1; d < divs; d++)
+                            angles.Add(a0 + span * d / divs);
+                    }
+                }
+            }
+            else
+            {
+                for (int i = 0; i < 8; i++)
+                    angles.Add(-Math.PI + i * (Math.PI * 0.25));
+            }
+
+            // 3. Emit deterministic ring anchors (rb_r{ringIdx}_{angIdx})
+            int existingCount = Anchors.Count;
+            for (int ri = 0; ri < rings.Count; ri++)
+            {
+                float r = rings[ri].Radius;
+                AnchorKind kind = (ri == 0 && r < innerR + 0.95f) ? AnchorKind.RoadEdge : rings[ri].Kind;
+                for (int ai = 0; ai < angles.Count; ai++)
+                {
+                    double ang = angles[ai];
+                    Vec2 xz = new Vec2(c.X + (float)Math.Cos(ang) * r, c.Z + (float)Math.Sin(ang) * r);
+                    bool collides = false;
+                    for (int k = 0; k < existingCount; k++)
+                    {
+                        if (Vec2.DistanceSq(Anchors[k].Position.XZ, xz) < 0.65f * 0.65f)
+                        {
+                            collides = true;
+                            break;
+                        }
+                    }
+                    if (collides) continue;
+
+                    float y = surface != null ? surface.SampleY(xz.X, xz.Z, Center.Y) : Center.Y;
+                    Vec3 pos = new Vec3(xz.X, y, xz.Z);
+                    Anchors.Add(new JunctionAnchor
+                    {
+                        Id = $"rb_r{ri}_{ai}",
+                        Kind = kind,
+                        ArmIndex = -1,
+                        LaneSlot = 4000 + ri * 100 + ai,
+                        Position = pos,
+                        DefaultPosition = pos,
+                        InwardDir = Vec2.Zero
+                    });
+                }
+            }
         }
 
         private static bool SolveTangentConstrainedHandles(
@@ -1134,9 +1530,7 @@ namespace JunctionMarkings.Geo
                     }
                     else
                     {
-                        Vec2 d0 = a0.InwardDir.LengthSq > 1e-6f ? a0.InwardDir : (a1.Position.XZ - a0.Position.XZ).Normalized();
-                        Vec2 d1 = a1.InwardDir.LengthSq > 1e-6f ? a1.InwardDir : (a0.Position.XZ - a1.Position.XZ).Normalized();
-                        baseCurve = ConnectAnchors(a0.Position, d0, a1.Position, d1, c.StartHandleScale, c.EndHandleScale);
+                        baseCurve = ConnectAnchors(a0.Position, a0.InwardDir, a1.Position, a1.InwardDir, c.StartHandleScale, c.EndHandleScale);
                     }
 
                     Vec3 b = new Vec3(baseCurve.B.X + c.StartHandleOffset.X, baseCurve.B.Y, baseCurve.B.Z + c.StartHandleOffset.Z);
@@ -1400,58 +1794,117 @@ namespace JunctionMarkings.Geo
     }
 
     /// <summary>
-    /// Pure LRU history manager for recently used/tuned LineStyle presets (max 8 items,
-    /// coalesces rapid slider drags on the same curve/kind so dragging never spams duplicates).
+    /// A user-saved named LineStyle template persisted across cities and game sessions.
     /// </summary>
-    public static class RecentStyleHistory
+    public sealed class SavedStyleTemplate
     {
-        public const int DefaultMaxItems = 8;
+        public string Id = "";
+        public string Name = "";
+        public LineStyle Style = new LineStyle();
 
-        public static bool AreEquivalent(LineStyle a, LineStyle b)
+        public SavedStyleTemplate Clone() => new SavedStyleTemplate
         {
-            if (a == null || b == null) return a == b;
-            return a.Kind == b.Kind &&
-                   a.Color == b.Color &&
-                   a.SecondaryColor == b.SecondaryColor &&
-                   a.FlipSide == b.FlipSide &&
-                   Math.Abs(a.Width - b.Width) < 0.005f &&
-                   Math.Abs(a.DashLength - b.DashLength) < 0.01f &&
-                   Math.Abs(a.GapLength - b.GapLength) < 0.01f &&
-                   Math.Abs(a.DoubleGap - b.DoubleGap) < 0.005f &&
-                   Math.Abs(a.CrosswalkLength - b.CrosswalkLength) < 0.02f &&
-                   Math.Abs(a.EndLaneWidth - b.EndLaneWidth) < 0.02f &&
-                   Math.Abs(a.LateralOffset - b.LateralOffset) < 0.005f &&
-                   Math.Abs(a.SharkBase - b.SharkBase) < 0.01f &&
-                   Math.Abs(a.SharkHeight - b.SharkHeight) < 0.01f &&
-                   Math.Abs(a.SharkGap - b.SharkGap) < 0.01f &&
-                   Math.Abs(a.CurbHeight - b.CurbHeight) < 0.005f;
-        }
+            Id = Id ?? "",
+            Name = Name ?? "",
+            Style = Style != null ? Style.Clone() : new LineStyle()
+        };
+    }
 
-        public static void Record(List<LineStyle> history, LineStyle style, bool coalesceTop, int maxItems = DefaultMaxItems)
+    /// <summary>
+    /// Pure manager for user-saved named LineStyle templates (save/overwrite by name, rename, delete, max 24).
+    /// </summary>
+    public static class StyleTemplateStore
+    {
+        public const int DefaultMaxItems = 24;
+
+        public static SavedStyleTemplate SaveOrUpdate(
+            List<SavedStyleTemplate> templates,
+            string rawName,
+            LineStyle style,
+            out bool updatedExisting,
+            int maxItems = DefaultMaxItems)
         {
-            if (history == null || style == null || style.Kind == LineStyleKind.None) return;
+            updatedExisting = false;
+            if (templates == null || style == null || style.Kind == LineStyleKind.None) return null;
             if (maxItems < 1) maxItems = 1;
 
-            LineStyle copy = style.Clone();
-            if (coalesceTop && history.Count > 0 && history[0] != null && history[0].Kind == copy.Kind)
+            string cleanName = (rawName ?? "").Trim();
+            if (string.IsNullOrEmpty(cleanName))
             {
-                history[0] = copy;
-                for (int i = history.Count - 1; i >= 1; i--)
+                int num = templates.Count + 1;
+                while (templates.Exists(t => t != null && string.Equals(t.Name, $"模板 {num}", StringComparison.OrdinalIgnoreCase)))
+                    num++;
+                cleanName = $"模板 {num}";
+            }
+            if (cleanName.Length > 32)
+                cleanName = cleanName.Substring(0, 32).Trim();
+
+            for (int i = 0; i < templates.Count; i++)
+            {
+                SavedStyleTemplate existing = templates[i];
+                if (existing != null && string.Equals(existing.Name, cleanName, StringComparison.OrdinalIgnoreCase))
                 {
-                    if (AreEquivalent(history[i], copy))
-                        history.RemoveAt(i);
+                    existing.Name = cleanName;
+                    existing.Style = style.Clone();
+                    if (i > 0)
+                    {
+                        templates.RemoveAt(i);
+                        templates.Insert(0, existing);
+                    }
+                    updatedExisting = true;
+                    return existing;
                 }
-                return;
             }
 
-            for (int i = history.Count - 1; i >= 0; i--)
+            int seq = 1;
+            string id;
+            while (true)
             {
-                if (AreEquivalent(history[i], copy))
-                    history.RemoveAt(i);
+                id = $"tpl_{seq++}";
+                if (!templates.Exists(t => t != null && string.Equals(t.Id, id, StringComparison.Ordinal)))
+                    break;
             }
-            history.Insert(0, copy);
-            while (history.Count > maxItems)
-                history.RemoveAt(history.Count - 1);
+
+            var created = new SavedStyleTemplate
+            {
+                Id = id,
+                Name = cleanName,
+                Style = style.Clone()
+            };
+            templates.Insert(0, created);
+            while (templates.Count > maxItems)
+                templates.RemoveAt(templates.Count - 1);
+            return created;
+        }
+
+        public static bool Rename(List<SavedStyleTemplate> templates, string id, string rawName)
+        {
+            if (templates == null || string.IsNullOrEmpty(id)) return false;
+            string cleanName = (rawName ?? "").Trim();
+            if (string.IsNullOrEmpty(cleanName)) return false;
+            if (cleanName.Length > 32)
+                cleanName = cleanName.Substring(0, 32).Trim();
+
+            SavedStyleTemplate target = templates.Find(t => t != null && string.Equals(t.Id, id, StringComparison.Ordinal));
+            if (target == null) return false;
+            target.Name = cleanName;
+            return true;
+        }
+
+        public static bool Delete(List<SavedStyleTemplate> templates, string id, out string removedName)
+        {
+            removedName = "";
+            if (templates == null || string.IsNullOrEmpty(id)) return false;
+            for (int i = 0; i < templates.Count; i++)
+            {
+                if (templates[i] != null && string.Equals(templates[i].Id, id, StringComparison.Ordinal))
+                {
+                    removedName = templates[i].Name ?? "";
+                    templates.RemoveAt(i);
+                    return true;
+                }
+            }
+            return false;
         }
     }
 }

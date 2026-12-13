@@ -467,6 +467,11 @@ namespace JunctionMarkings
 
             // 4. Extract merged kerb-to-kerb Corner anchors between neighbouring arms (great for safety islands & yellow boxes!)
             ExtractCornerAnchors(em, armEntries, workspace, surface);
+
+            // 5. Emit deterministic concentric circulatory ring anchors on vanilla CS2 roundabouts
+            if (workspace.IsVanillaRoundabout && workspace.RoundaboutInnerRadius > 1.2f)
+                workspace.PopulateVanillaRoundaboutRingAnchors(surface);
+
             return true;
         }
 
