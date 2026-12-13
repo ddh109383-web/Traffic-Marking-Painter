@@ -273,8 +273,8 @@ const STYLES = `
 .jm-shell button{font-family:var(--fontFamily);cursor:pointer;box-sizing:border-box}
 .jm-header{display:flex;align-items:center;justify-content:space-between;flex-shrink:0;margin-bottom:8rem;cursor:move}
 .jm-brand{display:flex;align-items:center}
-.jm-brand-icon{display:flex;align-items:center;justify-content:center;width:28rem;height:28rem;border-radius:7rem;background:transparent;margin-right:8rem;flex-shrink:0}
-.jm-brand-icon img{width:26rem;height:26rem}
+.jm-brand-icon{display:flex;align-items:center;justify-content:center;width:28rem;height:28rem;border-radius:7rem;background:#1A212B;margin-right:8rem;flex-shrink:0}
+.jm-brand-icon img{width:22rem;height:22rem}
 .jm-brand-title{font-size:15rem;font-weight:700;color:#2e2550}
 .jm-ver{margin-left:6rem;padding:1rem 6rem;border-radius:999rem;background:rgba(255,255,255,0.28);color:#2e2550;font-size:10rem;font-weight:700}
 .jm-header-right{display:flex;align-items:center}
@@ -481,7 +481,7 @@ const STYLES = `
    Obsidian Telemetry Dark Theme (.jm-theme-vanilla)
    ===================================================================== */
 .jm-theme-vanilla .jm-shell{background:#080c12;border-color:#1e2b3c;color:#e6edf5;box-shadow:0 10rem 28rem rgba(0,0,0,0.68)}
-.jm-theme-vanilla .jm-brand-icon{background:transparent;border:0}
+.jm-theme-vanilla .jm-brand-icon{background:#131b26;border:1rem solid #2b3d54}
 .jm-theme-vanilla .jm-brand-title{color:#e6edf5}
 .jm-theme-vanilla .jm-ver{background:#0e2a38;color:#22d3ee;border:1rem solid #1d5d73}
 .jm-theme-vanilla .jm-themeswitch{background:#090d14;border:1rem solid #1e2b3c}

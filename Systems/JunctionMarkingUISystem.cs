@@ -28,6 +28,7 @@ namespace JunctionMarkings
         private string m_Toast = "";
         private int m_SeenToolRev = -1;
         private int m_SeenRenderRev = -1;
+        private const string kWelcomeVersion = "0.3.0";
         private string m_SeenWelcomeVersion = "";
         private bool m_WasInGame;
         private readonly List<LineStyle> m_RecentStyles = new List<LineStyle>();
@@ -127,7 +128,7 @@ namespace JunctionMarkings
 
             AddBinding(new TriggerBinding("JunctionMarkings", "dismissWelcome", () =>
             {
-                m_SeenWelcomeVersion = Mod.kVersion;
+                m_SeenWelcomeVersion = kWelcomeVersion;
                 SaveUiPrefs();
                 PublishNow();
             }));
@@ -1013,7 +1014,7 @@ namespace JunctionMarkings
             var payload = new
             {
                 Version = Mod.kVersion,
-                ShowWelcome = inGame && !string.Equals(m_SeenWelcomeVersion, Mod.kVersion, StringComparison.Ordinal),
+                ShowWelcome = inGame && !string.Equals(m_SeenWelcomeVersion, kWelcomeVersion, StringComparison.Ordinal),
                 Active = tool?.IsActive ?? false,
                 Locale = L.Locale,
                 Mode = (int)(tool?.Mode ?? EditMode.PickJunction),
