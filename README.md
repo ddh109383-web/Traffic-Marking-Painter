@@ -1,5 +1,7 @@
 # Traffic Marking Painter
 
+[![Paradox Mods](https://img.shields.io/badge/Paradox%20Mods-171971-blue)](https://mods.paradoxplaza.com/mods/171971/Windows)
+
 A standalone, **100% cosmetic** road, junction, and roundabout marking studio for **Cities: Skylines II** — zero Harmony patches, zero traffic AI changes, and zero save-file pollution.
 
 ## Features

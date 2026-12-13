@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Publish>
-  <!-- Leave ModId empty on first publish; after uploading, paste the returned numeric ModId here for future updates. -->
-  <ModId Value="" />
+  <!-- Assigned Paradox Mods ID for Traffic Marking Painter (use Publish.ps1 -Action NewVersion for future releases). -->
+  <ModId Value="171971" />
   <DisplayName Value="Traffic Marking Painter" />
   <ShortDescription Value="Purely cosmetic junction, roundabout &amp; road marking studio with Japanese-style expressway markings, CAD Trim, curved gore fills, and 12 languages. Zero save pollution." />
   <LongDescription># Traffic Marking Painter
