@@ -1,0 +1,46 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Version>0.2.0</Version>
+    <AssemblyName>JunctionMarkings</AssemblyName>
+    <RootNamespace>JunctionMarkings</RootNamespace>
+    <Title>Traffic Marking Painter</Title>
+    <Product>Traffic Marking Painter</Product>
+    <Description>Traffic Marking Painter (交通标线画家) — Purely cosmetic Cities: Skylines II road, junction &amp; roundabout marking studio.</Description>
+    <NoStdLib>true</NoStdLib>
+    <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
+    <AutomaticallyUseReferenceAssemblyPackages>false</AutomaticallyUseReferenceAssemblyPackages>
+    <ManagedPath>$([System.Environment]::GetEnvironmentVariable('CSII_MANAGEDPATH', 'EnvironmentVariableTarget.User'))</ManagedPath>
+    <FrameworkPathOverride>$(ManagedPath)</FrameworkPathOverride>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="Geo\*.cs" />
+    <Compile Include="Systems\*.cs" />
+    <EmbeddedResource Include="lang\*.json"><LogicalName>lang-%(Filename)</LogicalName></EmbeddedResource>
+    <Reference Include="$(ManagedPath)\mscorlib.dll"><Private>false</Private></Reference>
+    <Reference Include="$(ManagedPath)\netstandard.dll"><Private>false</Private></Reference>
+    <Reference Include="$(ManagedPath)\System.dll"><Private>false</Private></Reference>
+    <Reference Include="$(ManagedPath)\System.Core.dll"><Private>false</Private></Reference>
+    <Reference Include="$(ManagedPath)\Game.dll"><Private>false</Private></Reference>
+    <Reference Include="$(ManagedPath)\Colossal.Core.dll"><Private>false</Private></Reference>
+    <Reference Include="$(ManagedPath)\Colossal.Collections.dll"><Private>false</Private></Reference>
+    <Reference Include="$(ManagedPath)\Colossal.Mathematics.dll"><Private>false</Private></Reference>
+    <Reference Include="$(ManagedPath)\Colossal.Logging.dll"><Private>false</Private></Reference>
+    <Reference Include="$(ManagedPath)\Colossal.Localization.dll"><Private>false</Private></Reference>
+    <Reference Include="$(ManagedPath)\Colossal.IO.AssetDatabase.dll"><Private>false</Private></Reference>
+    <Reference Include="$(ManagedPath)\Colossal.UI.dll"><Private>false</Private></Reference>
+    <Reference Include="$(ManagedPath)\Colossal.UI.Binding.dll"><Private>false</Private></Reference>
+    <Reference Include="$(ManagedPath)\Unity.Entities.dll"><Private>false</Private></Reference>
+    <Reference Include="$(ManagedPath)\Unity.Collections.dll"><Private>false</Private></Reference>
+    <Reference Include="$(ManagedPath)\Unity.Mathematics.dll"><Private>false</Private></Reference>
+    <Reference Include="$(ManagedPath)\Unity.InputSystem.dll"><Private>false</Private></Reference>
+    <Reference Include="$(ManagedPath)\UnityEngine.CoreModule.dll"><Private>false</Private></Reference>
+    <Reference Include="$(ManagedPath)\UnityEngine.InputLegacyModule.dll"><Private>false</Private></Reference>
+    <Reference Include="$(ManagedPath)\Unity.RenderPipelines.Core.Runtime.dll"><Private>false</Private></Reference>
+    <Reference Include="$(ManagedPath)\Unity.RenderPipelines.HighDefinition.Runtime.dll"><Private>false</Private></Reference>
+    <Reference Include="$(ManagedPath)\Newtonsoft.Json.dll"><Private>false</Private></Reference>
+  </ItemGroup>
+</Project>

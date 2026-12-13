@@ -1,0 +1,852 @@
+using System;
+using System.Collections.Generic;
+using JunctionMarkings.Geo;
+
+namespace JunctionMarkings.Tests
+{
+    internal static class Program
+    {
+        private static int s_Passed;
+        private static int s_Failed;
+
+        private static void Check(bool cond, string name)
+        {
+            if (cond)
+            {
+                s_Passed++;
+                Console.WriteLine("  [PASS] " + name);
+            }
+            else
+            {
+                s_Failed++;
+                Console.WriteLine("  [FAIL] " + name);
+            }
+        }
+
+        private static int Main()
+        {
+            Console.WriteLine("=== JunctionMarkings Pure Geo & Topology Test Suite ===");
+            TestBezierAndIntersections();
+            TestImage1CurvedTriangularGore();
+            TestImage2TurboRoundaboutAndStyles();
+            TestSlopedSurfaceFieldAndNormals();
+            TestTrueTypeTextAndArrows();
+            TestAutoSkeletonJunctionAndRoundabout();
+            TestExternalSaveCodecAndMatching();
+            TestReferenceCurveSnapAndUIsland();
+            TestBezierPenToolBellyPullAndSplit();
+            TestShutoExpresswayAndRoadSegmentSuite();
+
+            Console.WriteLine($"=== Summary: {s_Passed} passed, {s_Failed} failed ===");
+            return s_Failed == 0 ? 0 : 1;
+        }
+
+        private static void TestBezierAndIntersections()
+        {
+            // Two perpendicular arcs crossing cleanly at center
+            var c1 = CubicBezier.Connect(new Vec3(-10, 0, 0), new Vec2(1, 0.2f), new Vec3(10, 0, 0), new Vec2(-1, 0.2f));
+            var c2 = CubicBezier.Connect(new Vec3(0, 0, -10), new Vec2(0.2f, 1), new Vec3(0, 0, 10), new Vec2(0.2f, -1));
+            var hits = PlanarTopology.IntersectBeziers(c1, c2);
+            Check(hits.Count == 1, $"Bezier crossing count == 1 (got {hits.Count})");
+            if (hits.Count == 1)
+            {
+                Vec2 pa = c1.EvaluateXZ(hits[0].TA);
+                Vec2 pb = c2.EvaluateXZ(hits[0].TB);
+                Check(Vec2.Distance(pa, pb) < 0.005f, $"Intersection precision < 5mm (got {Vec2.Distance(pa, pb) * 1000f:0.0}mm)");
+            }
+
+            // Straight line intersecting an arc twice
+            var arc = new CubicBezier(new Vec3(-10, 0, 0), new Vec3(-10, 0, 12), new Vec3(10, 0, 12), new Vec3(10, 0, 0));
+            var chord = CubicBezier.Straight(new Vec3(-12, 0, 4), new Vec3(12, 0, 4));
+            var twoHits = PlanarTopology.IntersectBeziers(arc, chord);
+            Check(twoHits.Count == 2, $"Line-arc double crossing == 2 (got {twoHits.Count})");
+        }
+
+        private static void TestImage1CurvedTriangularGore()
+        {
+            // Simulate Image 1: three curved Bezier sides meeting to enclose a flared gore island
+            var ws = new JunctionWorkspace { Key = "test_gore", Center = new Vec3(0, 10, 0), Radius = 30f };
+            var leftSide = new CubicBezier(new Vec3(0, 10, 22), new Vec3(-3.5f, 10, 10), new Vec3(-7.5f, 10, -2), new Vec3(-11, 10, -14));
+            var rightSide = new CubicBezier(new Vec3(0, 10, 22), new Vec3(1.5f, 10, 10), new Vec3(4.5f, 10, -2), new Vec3(9, 10, -14));
+            var bottomArc = new CubicBezier(new Vec3(-11, 10, -14), new Vec3(-4, 10, -12), new Vec3(3, 10, -12), new Vec3(9, 10, -14));
+
+            ws.Curves.Add(new MarkingCurve { Id = "left", IsBoundary = true, Geometry = leftSide });
+            ws.Curves.Add(new MarkingCurve { Id = "right", IsBoundary = true, Geometry = rightSide });
+            ws.Curves.Add(new MarkingCurve { Id = "bottom", IsBoundary = true, Geometry = bottomArc });
+
+            var hits = PlanarTopology.FindAllIntersections(ws.Curves);
+            var faces = PlanarTopology.ExtractEnclosedFaces(ws.Curves, hits);
+            Check(faces.Count == 1, $"Image 1 curved triangular gore detected as 1 enclosed face (got {faces.Count})");
+            if (faces.Count == 0) return;
+
+            EnclosedFace gore = faces[0];
+            Check(gore.Arcs.Count == 3 && gore.Area > 150f && gore.Area < 420f,
+                $"Curved gore has 3 curved arcs and realistic area ({gore.Area:0.0} m^2)");
+
+            // Hover inside the gore and click to fill with dense white diagonal hatching + solid border
+            EnclosedFace picked = PlanarTopology.PickFaceAt(faces, gore.Centroid);
+            Check(picked == gore, "PickFaceAt(centroid) selects exact curved gore face");
+
+            var filler = new AreaFiller
+            {
+                Id = "gore_hatch",
+                Kind = FillerKind.Hatch,
+                Color = MarkingColor.White,
+                BorderColor = MarkingColor.White,
+                DrawBorder = true,
+                BorderWidth = 0.20f,
+                StripeWidth = 0.40f,
+                StripeSpacing = 0.95f,
+                AngleDeg = 55f,
+                SeedPoint = gore.Centroid
+            };
+            filler.BoundaryArcs.AddRange(gore.Arcs);
+            ws.Fillers.Add(filler);
+
+            var surface = new SurfaceField(10f);
+            surface.AddQuad(new Vec3(-20, 10, -20), new Vec3(20, 10, -20), new Vec3(20, 10, 30), new Vec3(-20, 10, 30));
+            var built = JunctionMesher.Build(ws, surface);
+            Check(built.Meshes.ByColor.ContainsKey(MarkingColor.White), "Gore hatch emitted white paint mesh");
+            MeshData white = built.Meshes.ByColor[MarkingColor.White];
+            Check(white.TriangleCount > 100, $"Dense curved gore hatching emitted plenty of triangles ({white.TriangleCount})");
+
+            // Verify every hatched vertex stays strictly within gore bounding box (zero leakage!)
+            int outsideCount = 0;
+            for (int i = 0; i < white.Positions.Count; i++)
+            {
+                Vec2 p = white.Positions[i].XZ;
+                if (!gore.Bounds.Contains(p, 0.25f)) outsideCount++;
+            }
+            Check(outsideCount == 0, $"Zero vertices leaked outside curved gore boundary (outside={outsideCount})");
+        }
+
+        private static void TestImage2TurboRoundaboutAndStyles()
+        {
+            // Simulate Image 2: roundabout ring with intersection-trimmed Solid/Dashed rules, SharkTeeth, Crosswalk, Red BikeCrossing & 3D Curb
+            var ws = new JunctionWorkspace { Key = "test_rb", Center = Vec3.Zero, Radius = 25f, IsVanillaRoundabout = true, RoundaboutInnerRadius = 8f };
+            var a0 = new JunctionAnchor { Id = "a0", Kind = AnchorKind.LaneDivider, Position = new Vec3(-12, 0, 0), InwardDir = new Vec2(0, 1) };
+            var a1 = new JunctionAnchor { Id = "a1", Kind = AnchorKind.LaneDivider, Position = new Vec3(12, 0, 0), InwardDir = new Vec2(0, 1) };
+            var a2 = new JunctionAnchor { Id = "a2", Kind = AnchorKind.LaneDivider, Position = new Vec3(0, 0, -14), InwardDir = new Vec2(0, 1) };
+            var a3 = new JunctionAnchor { Id = "a3", Kind = AnchorKind.LaneDivider, Position = new Vec3(0, 0, 14), InwardDir = new Vec2(0, -1) };
+            ws.Anchors.AddRange(new[] { a0, a1, a2, a3 });
+
+            var ringArc = new MarkingCurve { Id = "ring", StartAnchorId = "a0", EndAnchorId = "a1" };
+            var crossLine = new MarkingCurve { Id = "entry", StartAnchorId = "a2", EndAnchorId = "a3", IsStraight = true };
+
+            // Intersection-bound split rules on ringArc: [0 .. crossLine] = SolidDashed, [crossLine .. 1] = Dashed
+            ringArc.Rules.Add(new CurveRule
+            {
+                Id = "r1", FromT = 0f, ToCurveId = "entry", ToHitIndex = 0, ToT = 0.5f,
+                Style = new LineStyle { Kind = LineStyleKind.SolidDashed, Color = MarkingColor.White, Width = 0.15f }
+            });
+            ringArc.Rules.Add(new CurveRule
+            {
+                Id = "r2", FromCurveId = "entry", FromHitIndex = 0, FromT = 0.5f, ToT = 1f,
+                Style = new LineStyle { Kind = LineStyleKind.Dashed, Color = MarkingColor.White, Width = 0.15f, DashLength = 2f, GapLength = 2f }
+            });
+
+            // Shark teeth + Crosswalk + BikeCrossing + RaisedCurb3D along test chords
+            crossLine.Rules.Add(new CurveRule { Id = "r3", FromT = 0.05f, ToT = 0.30f, Style = new LineStyle { Kind = LineStyleKind.SharkTeeth, Color = MarkingColor.White } });
+            crossLine.Rules.Add(new CurveRule { Id = "r4", FromT = 0.35f, ToT = 0.55f, Style = new LineStyle { Kind = LineStyleKind.Crosswalk, Color = MarkingColor.White } });
+            crossLine.Rules.Add(new CurveRule { Id = "r5", FromT = 0.60f, ToT = 0.80f, Style = new LineStyle { Kind = LineStyleKind.BikeCrossing, Color = MarkingColor.White, SecondaryColor = MarkingColor.Red } });
+            crossLine.Rules.Add(new CurveRule { Id = "r6", FromT = 0.82f, ToT = 0.98f, Style = new LineStyle { Kind = LineStyleKind.RaisedCurb3D, Color = MarkingColor.Concrete } });
+
+            ws.Curves.Add(ringArc);
+            ws.Curves.Add(crossLine);
+
+            var built = JunctionMesher.Build(ws, null);
+            Check(built.Intersections.Count == 1, $"Roundabout arc & entry line intersected once (got {built.Intersections.Count})");
+            Check(built.Meshes.ByColor.ContainsKey(MarkingColor.White), "White paint bucket generated");
+            Check(built.Meshes.ByColor.ContainsKey(MarkingColor.Red), "Red bike-crossing base generated");
+            Check(built.Meshes.ByColor.ContainsKey(MarkingColor.Concrete), "3D raised concrete curb generated");
+            Check(built.Meshes.TotalTriangles > 60, $"Rich roundabout styles emitted {built.Meshes.TotalTriangles} triangles");
+        }
+
+        private static void TestSlopedSurfaceFieldAndNormals()
+        {
+            // 10% slope rising along +Z: y = 5 + 0.1 * z
+            var surface = new SurfaceField(5f);
+            surface.AddQuad(new Vec3(-20, 3f, -20), new Vec3(20, 3f, -20), new Vec3(20, 7f, 20), new Vec3(-20, 7f, 20));
+            surface.BuildIndex();
+
+            float yAt10 = surface.SampleY(0f, 10f, 5f);
+            Check(Math.Abs(yAt10 - 6.0f) < 0.01f, $"SurfaceField 10% slope Y at z=10 is 6.0 (got {yAt10:0.000})");
+
+            var ws = new JunctionWorkspace { Key = "slope", Center = new Vec3(0, 5, 0) };
+            ws.Anchors.Add(new JunctionAnchor { Id = "s0", Kind = AnchorKind.FreePoint, Position = new Vec3(0, 3, -10), InwardDir = new Vec2(0, 1) });
+            ws.Anchors.Add(new JunctionAnchor { Id = "s1", Kind = AnchorKind.FreePoint, Position = new Vec3(0, 7, 10), InwardDir = new Vec2(0, -1) });
+            var c = new MarkingCurve { Id = "sc", StartAnchorId = "s0", EndAnchorId = "s1", IsStraight = true };
+            c.Rules.Add(new CurveRule { Id = "sr", Style = new LineStyle { Kind = LineStyleKind.Solid, Width = 0.2f, Layer = 1 } });
+            ws.Curves.Add(c);
+
+            var built = JunctionMesher.Build(ws, surface);
+            MeshData white = built.Meshes.ByColor[MarkingColor.White];
+            // Fitted surface normal on y = 5 + 0.1*z should tilt backward (-Z component around -0.0995)
+            Vec3 midNormal = white.Normals[white.VertexCount / 2];
+            Check(midNormal.Y > 0.98f && midNormal.Z < -0.08f, $"Fitted normal follows 10% road slope (got {midNormal})");
+        }
+
+        private static void TestTrueTypeTextAndArrows()
+        {
+            var ws = new JunctionWorkspace { Key = "syms", Center = Vec3.Zero };
+            ws.Symbols.Add(new MarkingSymbol { Id = "t1", Kind = SymbolKind.Text, Text = "BUS", Color = MarkingColor.White, Position = new Vec3(0, 0, 0), Width = 1.8f, Length = 2.4f });
+            ws.Symbols.Add(new MarkingSymbol { Id = "t2", Kind = SymbolKind.Text, Text = "停", Color = MarkingColor.White, Position = new Vec3(4, 0, 0), Width = 1.2f, Length = 2.5f });
+            ws.Symbols.Add(new MarkingSymbol { Id = "a1", Kind = SymbolKind.ArrowRoundaboutLeft, Color = MarkingColor.White, Position = new Vec3(-4, 0, 0), Width = 1.6f, Length = 3.5f });
+            ws.Symbols.Add(new MarkingSymbol { Id = "y1", Kind = SymbolKind.YieldTriangle, Color = MarkingColor.White, Position = new Vec3(0, 0, 5), Width = 1.2f, Length = 2.6f });
+
+            var built = JunctionMesher.Build(ws, null);
+            MeshData white = built.Meshes.ByColor[MarkingColor.White];
+            Check(white.TriangleCount > 50, $"TrueType 'BUS' + '停' + RoundaboutArrow + YieldTriangle generated {white.TriangleCount} triangles");
+        }
+
+        private static void TestAutoSkeletonJunctionAndRoundabout()
+        {
+            var rb = new JunctionWorkspace
+            {
+                Key = "auto_rb",
+                Center = Vec3.Zero,
+                Radius = 22f,
+                IsVanillaRoundabout = true,
+                RoundaboutInnerRadius = 9f
+            };
+            // 4 arms around the roundabout
+            Vec2[] dirs = { new Vec2(0, -1), new Vec2(-1, 0), new Vec2(0, 1), new Vec2(1, 0) };
+            for (int arm = 0; arm < 4; arm++)
+            {
+                Vec2 inward = dirs[arm];
+                Vec2 pos = -inward * 18f;
+                Vec2 right = inward.Right();
+                rb.Arms.Add(new ArmInfo { ArmIndex = arm, SeamCenter = new Vec3(pos, 0), InwardDir = inward, TotalWidth = 12f, IncomingLaneSlots = { 0, 1 } });
+                rb.Anchors.Add(new JunctionAnchor { Id = $"a{arm}_1_0", Kind = AnchorKind.RoadEdge, ArmIndex = arm, LaneSlot = 0, Position = new Vec3(pos - right * 6f, 0), InwardDir = inward, IsOutgoing = true });
+                rb.Anchors.Add(new JunctionAnchor { Id = $"a{arm}_0_1", Kind = AnchorKind.LaneDivider, ArmIndex = arm, LaneSlot = 1, Position = new Vec3(pos, 0), InwardDir = inward, IsIncoming = true, IsOutgoing = true });
+                rb.Anchors.Add(new JunctionAnchor { Id = $"a{arm}_1_2", Kind = AnchorKind.RoadEdge, ArmIndex = arm, LaneSlot = 2, Position = new Vec3(pos + right * 6f, 0), InwardDir = inward, IsIncoming = true });
+            }
+
+            AutoSkeleton.Generate(rb, clearExisting: true);
+            var built = JunctionMesher.Build(rb, null);
+            Check(rb.Curves.Count >= 12, $"Roundabout AutoSkeleton generated ring + crosswalks + shark-teeth ({rb.Curves.Count} curves)");
+            Check(rb.Symbols.Count == 4, $"Roundabout AutoSkeleton generated 4 circulatory arrows (got {rb.Symbols.Count})");
+            Check(built.Meshes.TotalTriangles > 80, $"AutoSkeleton meshed cleanly ({built.Meshes.TotalTriangles} tris)");
+        }
+
+        private static void TestExternalSaveCodecAndMatching()
+        {
+            var ws = new JunctionWorkspace { Key = "N_100_200_4", Center = new Vec3(25f, 12f, 50f), Radius = 18f };
+            ws.Arms.Add(new ArmInfo { ArmIndex = 0, InwardDir = new Vec2(1, 0) });
+            ws.Arms.Add(new ArmInfo { ArmIndex = 1, InwardDir = new Vec2(0, 1) });
+            ws.Anchors.Add(new JunctionAnchor { Id = "a0_0_0", Kind = AnchorKind.LaneDivider, ArmIndex = 0, Position = new Vec3(15, 12, 50), DefaultPosition = new Vec3(15, 12, 50), InwardDir = new Vec2(1, 0) });
+            ws.Anchors.Add(new JunctionAnchor { Id = "a1_0_0", Kind = AnchorKind.LaneDivider, ArmIndex = 1, Position = new Vec3(25, 12, 40), DefaultPosition = new Vec3(25, 12, 40), InwardDir = new Vec2(0, 1) });
+            ws.Anchors[0].Position = new Vec3(15.6f, 12f, 49.4f);
+            ws.AnchorOffsets["a0_0_0"] = new Vec2(0.6f, -0.6f);
+            var c = new MarkingCurve { Id = "c_1", StartAnchorId = "a0_0_0", EndAnchorId = "a1_0_0" };
+            c.Rules.Add(new CurveRule { Id = "r_1", Style = new LineStyle { Kind = LineStyleKind.SharkTeeth, Color = MarkingColor.Yellow } });
+            ws.Curves.Add(c);
+
+            SavedJunctionDto dto = JunctionStoreCodec.Export(ws);
+            float exactScore = JunctionStoreCodec.MatchScore(dto, new Vec3(25.2f, 12f, 49.9f), new List<float> { 0f, 90f });
+            float farScore = JunctionStoreCodec.MatchScore(dto, new Vec3(100f, 12f, 50f), new List<float> { 0f, 90f });
+            Check(exactScore > 0.90f && farScore == 0f, $"Geometric junction signature match score works (near={exactScore:0.00}, far={farScore:0.00})");
+
+            var restored = new JunctionWorkspace { Key = ws.Key, Center = ws.Center, Radius = ws.Radius };
+            restored.Anchors.Add(new JunctionAnchor { Id = "a0_0_0", Kind = AnchorKind.LaneDivider, ArmIndex = 0, Position = new Vec3(15, 12, 50), DefaultPosition = new Vec3(15, 12, 50), InwardDir = new Vec2(1, 0) });
+            restored.Anchors.Add(new JunctionAnchor { Id = "a1_0_0", Kind = AnchorKind.LaneDivider, ArmIndex = 1, Position = new Vec3(25, 12, 40), DefaultPosition = new Vec3(25, 12, 40), InwardDir = new Vec2(0, 1) });
+            JunctionStoreCodec.ApplyToWorkspace(dto, restored);
+            Check(restored.Curves.Count == 1 && restored.Curves[0].Rules[0].Style.Kind == LineStyleKind.SharkTeeth,
+                "SavedJunctionDto round-trip preserves curve & SharkTeeth rule");
+            Check(Vec2.Distance(restored.FindAnchor("a0_0_0").Position.XZ, new Vec2(15.6f, 49.4f)) < 0.001f,
+                "SavedJunctionDto round-trip preserves manual anchor calibration offset");
+
+            // Longitudinal setback->mouth connection stays straight along road without looping through junction
+            CubicBezier sbCurve = restored.ConnectAnchors(new Vec3(0f, 0f, -8f), new Vec2(0f, 1f), new Vec3(0f, 0f, 0f), new Vec2(0f, 1f));
+            float sbMidZ = sbCurve.EvaluateXZ(0.5f).Z;
+            Check(Math.Abs(sbMidZ - (-4f)) < 0.05f, $"Setback->mouth longitudinal connection runs smoothly along road (midZ={sbMidZ:0.00}m vs -4.00m)");
+        }
+
+        private static void TestReferenceCurveSnapAndUIsland()
+        {
+            // 1. Direct snap to native CS2 SecondaryNetLane Bezier (e.g. skewed white road edge)
+            var ws = new JunctionWorkspace { Key = "snap_test", Center = Vec3.Zero, Radius = 25f };
+            var nativeEdge = new CubicBezier(
+                new Vec3(-6f, 0f, 15f),
+                new Vec3(-5.8f, 0f, 4f),
+                new Vec3(-1.2f, 0f, -6f),
+                new Vec3(0f, 0f, -15f));
+            ws.ReferenceCurves.Add(new ReferenceCurve { Curve = nativeEdge, Priority = 0 });
+
+            CubicBezier snapped = ws.ConnectAnchors(new Vec3(-6f, 0f, 15f), new Vec2(0, -1), new Vec3(0f, 0f, -15f), new Vec2(0, 1));
+            float midErr = Vec2.Distance(snapped.EvaluateXZ(0.5f), nativeEdge.EvaluateXZ(0.5f));
+            Check(midErr < 0.005f, $"ConnectAnchors snaps exactly to native CS2 curve (midErr={midErr * 1000f:0.0}mm)");
+
+            // 2. U-shaped center island 2-segment curb chain (left inner edge -> U-nose -> right inner edge)
+            var uWs = new JunctionWorkspace { Key = "u_island", Center = Vec3.Zero, Radius = 20f };
+            Vec3 leftEdge = new Vec3(-5f, 0f, 0f);
+            Vec3 rightEdge = new Vec3(5f, 0f, 0f);
+            Vec3 noseApex = new Vec3(0f, 0f, -7f);
+            uWs.ReferenceCurves.Add(new ReferenceCurve { Curve = CubicBezier.Straight(leftEdge, noseApex), Priority = 1 });
+            uWs.ReferenceCurves.Add(new ReferenceCurve { Curve = CubicBezier.Straight(noseApex, rightEdge), Priority = 1 });
+
+            CubicBezier uCurve = uWs.ConnectAnchors(leftEdge, new Vec2(0, -1), rightEdge, new Vec2(0, -1));
+            float noseErr = Vec2.Distance(uCurve.EvaluateXZ(0.5f), noseApex.XZ);
+            Check(noseErr < 0.01f, $"ConnectAnchors hugs U-island curb apex cleanly (noseErr={noseErr * 1000f:0.0}mm)");
+
+            // 3. Regression: 45-deg highway off-ramp + far downstream 50m merge apex MUST NOT create a self-intersecting lasso loop!
+            var rampWs = new JunctionWorkspace { Key = "ramp_merge", Center = Vec3.Zero, Radius = 60f };
+            Vec3 rampA = new Vec3(-14f, 0f, 10f);
+            Vec3 hwyD = new Vec3(0f, 0f, 15f);
+            Vec3 farMerge = new Vec3(0f, 0f, -45f);
+            rampWs.ReferenceCurves.Add(new ReferenceCurve { Curve = CubicBezier.Straight(rampA, farMerge), Priority = 0 });
+            rampWs.ReferenceCurves.Add(new ReferenceCurve { Curve = CubicBezier.Straight(hwyD, farMerge), Priority = 0 });
+            CubicBezier rampCurve = rampWs.ConnectAnchors(rampA, new Vec2(0.65f, -0.76f), hwyD, new Vec2(0f, -1f));
+            float minZ = rampCurve.EvaluateXZ(0.5f).Z;
+            Check(minZ > 0f, $"Acute off-ramp curve stays near gore nose without 50m lasso overshoot (midZ={minZ:0.0}m)");
+
+            // 4. Parallel CarLane offset: lane divider (+1.75m right of a real skewed turning CarLane) hugs the exact tire track!
+            var carWs = new JunctionWorkspace { Key = "car_parallel", Center = Vec3.Zero, Radius = 30f };
+            // Realistic skewed CS2 CarLane curving from south incoming (0, -16) to east outgoing (18, 2) with asymmetric belly
+            var carLane = new CubicBezier(
+                new Vec3(0f, 0f, -16f),
+                new Vec3(0f, 0f, -2f),
+                new Vec3(6f, 0f, 2f),
+                new Vec3(18f, 0f, 2f));
+            carWs.LanePaths.Add(new LanePathHint { Curve = carLane, Width = 3.5f });
+
+            Vec3 divA = new Vec3(1.75f, 0f, -16f);  // +1.75m right of CarLane start (tan=(0,1), right=(1,0))
+            Vec3 divD = new Vec3(18f, 0f, 0.25f);   // +1.75m right of CarLane end (tan=(1,0), right=(0,-1))
+            CubicBezier fitted = carWs.ConnectAnchors(divA, new Vec2(0f, 1f), divD, new Vec2(-1f, 0f));
+            CubicBezier generic = CubicBezier.Connect(divA, new Vec2(0f, 1f), divD, new Vec2(-1f, 0f));
+            Vec2 trueMid = carLane.EvaluateXZ(0.5f) + carLane.TangentXZ(0.5f).Right() * 1.75f;
+            float parallelErr = Vec2.Distance(fitted.EvaluateXZ(fitted.ClosestT(trueMid, 32)), trueMid);
+            float genericErr = Vec2.Distance(generic.EvaluateXZ(generic.ClosestT(trueMid, 32)), trueMid);
+            Check(parallelErr < 0.14f && parallelErr < genericErr * 0.15f,
+                $"ConnectAnchors hugs parallel offset of native CarLane tire track (err={parallelErr * 1000f:0.0}mm vs generic={genericErr * 1000f:0.0}mm)");
+
+            // 5. Direct CarLane centerline match (green dot -> green dot) reproduces native CarLane to < 1mm!
+            CubicBezier centerFit = carWs.ConnectAnchors(carLane.A, new Vec2(0f, 1f), carLane.D, new Vec2(-1f, 0f));
+            float centerErr = Vec2.Distance(centerFit.EvaluateXZ(0.5f), carLane.EvaluateXZ(0.5f));
+            Check(centerErr < 0.002f, $"ConnectAnchors reproduces native CarLane centerline exactly (err={centerErr * 1000f:0.0}mm)");
+
+            // 6. Asymmetric highway Y-ramp U-island (short ramp leg + long highway leg, like user Screenshot 1)
+            var asymWs = new JunctionWorkspace { Key = "asym_u", Center = Vec3.Zero, Radius = 30f };
+            Vec3 rEdge = new Vec3(-12f, 0f, -2f);
+            Vec3 hEdge = new Vec3(0f, 0f, 14f);
+            Vec3 uNose = new Vec3(-5.5f, 0f, -6.5f);
+            asymWs.ReferenceCurves.Add(new ReferenceCurve
+            {
+                Curve = new CubicBezier(rEdge, new Vec3(-9.5f, 0f, -5.5f), new Vec3(-7.2f, 0f, -6.8f), uNose),
+                Priority = 0
+            });
+            asymWs.ReferenceCurves.Add(new ReferenceCurve
+            {
+                Curve = new CubicBezier(uNose, new Vec3(-1.2f, 0f, -5.2f), new Vec3(0f, 0f, 3f), hEdge),
+                Priority = 0
+            });
+            CubicBezier asymCurve = asymWs.ConnectAnchors(rEdge, new Vec2(0.60f, -0.80f), hEdge, new Vec2(0f, -1f));
+            float uNoseDist = Vec2.Distance(asymCurve.EvaluateXZ(asymCurve.ClosestT(uNose.XZ, 32)), uNose.XZ);
+            Check(uNoseDist < 0.65f, $"Asymmetric highway U-island hugs tight nose without void-cutting (noseDist={uNoseDist:0.00}m)");
+
+            // 7. Regression for user Figure 3 & 4: two boundaries of the SAME lane across a 45-deg skewed intersection MUST stay parallel and NEVER cross!
+            Vec2 dirSW = new Vec2(0.65f, 0.76f).Normalized();
+            Vec2 dirE = new Vec2(-1f, 0f);
+            Vec3 whiteA = new Vec3(2.5f, 0f, -2.5f), whiteD = new Vec3(26f, 0f, 18.5f);
+            Vec3 yellowA = whiteA - new Vec3(dirSW.Right(), 0f) * 3.5f;
+            Vec3 yellowD = whiteD - new Vec3((-dirE).Right(), 0f) * 3.5f;
+            CubicBezier vanillaWhite = CubicBezier.Connect(whiteA, dirSW, whiteD, dirE);
+            var fig3Ws = new JunctionWorkspace { Key = "fig3_parallel", Center = Vec3.Zero, Radius = 40f };
+            fig3Ws.ReferenceCurves.Add(new ReferenceCurve { Curve = vanillaWhite, Priority = 0 });
+            CubicBezier parallelYellow = fig3Ws.ConnectAnchors(yellowA, dirSW, yellowD, dirE);
+            var crossHits = PlanarTopology.IntersectBeziers(vanillaWhite, parallelYellow);
+            float midSep = Vec2.Distance(parallelYellow.EvaluateXZ(0.5f), vanillaWhite.EvaluateXZ(vanillaWhite.ClosestT(parallelYellow.EvaluateXZ(0.5f), 32)));
+            Check(crossHits.Count == 0 && Math.Abs(midSep - 3.5f) < 0.25f,
+                $"Skewed 45-deg lane boundaries stay strictly parallel without crossing (hits={crossHits.Count}, midSep={midSep:0.00}m vs 3.50m)");
+        }
+
+        private static void TestBezierPenToolBellyPullAndSplit()
+        {
+            var ws = new JunctionWorkspace { Key = "pen_test", Center = Vec3.Zero, Radius = 25f };
+            ws.Anchors.Add(new JunctionAnchor { Id = "a0", Kind = AnchorKind.RoadEdge, Position = new Vec3(-10, 0, 0), InwardDir = new Vec2(1, 0) });
+            ws.Anchors.Add(new JunctionAnchor { Id = "a1", Kind = AnchorKind.RoadEdge, Position = new Vec3(0, 0, 10), InwardDir = new Vec2(0, -1) });
+            var c = new MarkingCurve { Id = "c1", StartAnchorId = "a0", EndAnchorId = "a1" };
+            c.Rules.Add(new CurveRule { Id = "r1", FromT = 0f, ToT = 1f, Style = new LineStyle { Kind = LineStyleKind.DoubleSolid, Color = MarkingColor.Yellow } });
+            ws.Curves.Add(c);
+            ws.RebuildCurveGeometries();
+
+            // 1. Direct belly pull at t=0.4 by (+2.5, -1.5) moves P(0.4) to exact target
+            Vec2 before = c.Geometry.EvaluateXZ(0.4f);
+            Vec2 delta = new Vec2(2.5f, -1.5f);
+            JunctionWorkspace.ComputeBellyPullOffsets(0.4f, delta, c.StartHandleOffset, c.EndHandleOffset, out Vec2 ns, out Vec2 ne);
+            c.StartHandleOffset = ns;
+            c.EndHandleOffset = ne;
+            ws.RebuildCurveGeometries();
+            float pullErr = Vec2.Distance(c.Geometry.EvaluateXZ(0.4f), before + delta);
+            Check(pullErr < 0.002f, $"Direct curve-belly pull hits exact target (err={pullErr * 1000f:0.0}mm)");
+
+            // 2. De Casteljau SplitCurve at t=0.5 preserves exact shape (0.0mm jump) and rules
+            Vec2 sampleQuarter = c.Geometry.EvaluateXZ(0.25f);
+            Vec2 sampleMid = c.Geometry.EvaluateXZ(0.50f);
+            Vec2 sampleThreeQ = c.Geometry.EvaluateXZ(0.75f);
+            int seq = 10;
+            bool ok = ws.SplitCurve("c1", 0.5f, p => $"{p}_{seq++}", out string lId, out string rId, out string midId);
+            Check(ok && ws.Curves.Count == 2 && ws.FindAnchor(midId) != null, "SplitCurve created 2 curves + shared draggable FreePoint");
+
+            MarkingCurve lc = ws.FindCurve(lId);
+            MarkingCurve rc = ws.FindCurve(rId);
+            float errL = Vec2.Distance(lc.Geometry.EvaluateXZ(0.5f), sampleQuarter);
+            float errM = Vec2.Distance(lc.Geometry.D.XZ, sampleMid);
+            float errR = Vec2.Distance(rc.Geometry.EvaluateXZ(0.5f), sampleThreeQ);
+            Check(Math.Max(errL, Math.Max(errM, errR)) < 0.005f, $"SplitCurve preserves exact geometry with 0.0mm jump (maxErr={Math.Max(errL, Math.Max(errM, errR)) * 1000f:0.0}mm)");
+            Check(lc.Rules.Count == 1 && rc.Rules.Count == 1 && lc.Rules[0].Style.Kind == LineStyleKind.DoubleSolid, "SplitCurve preserves DoubleSolid rule on both halves");
+        }
+
+        private static void TestShutoExpresswayAndRoadSegmentSuite()
+        {
+            var surf = new SurfaceField(10f);
+            surf.BuildIndex();
+            var viaduct = new CubicBezier(
+                new Vec3(0f, 10f, 0f),
+                new Vec3(20f, 10f, 2f),
+                new Vec3(40f, 10f, 6f),
+                new Vec3(60f, 10f, 12f));
+
+            // 1. ShutoBlockLane (dual-edge Wangan sky-blue blocks)
+            var set1 = new JunctionMeshSet();
+            LineMeshGenerator.EmitRule(viaduct, 0f, 1f, new LineStyle { Kind = LineStyleKind.ShutoBlockLane, Color = MarkingColor.ShutoSkyBlue, CrosswalkLength = 3.5f }, surf, set1);
+            Check(set1.ByColor.ContainsKey(MarkingColor.ShutoSkyBlue) && set1.ByColor[MarkingColor.ShutoSkyBlue].VertexCount >= 40,
+                $"ShutoBlockLane generates dual-edge sky-blue block mesh (verts={set1.TotalVertices})");
+
+            // 2. ShutoChevronLane (Terracotta band + white side borders + white '>' chevrons)
+            var set2 = new JunctionMeshSet();
+            LineMeshGenerator.EmitRule(viaduct, 0f, 1f, new LineStyle { Kind = LineStyleKind.ShutoChevronLane, Color = MarkingColor.ShutoTerracotta, CrosswalkLength = 3.5f, GapLength = 4.2f }, surf, set2);
+            Check(set2.ByColor.ContainsKey(MarkingColor.ShutoTerracotta) && set2.ByColor.ContainsKey(MarkingColor.White) &&
+                  set2.ByColor[MarkingColor.White].VertexCount >= 80,
+                $"ShutoChevronLane generates terracotta base + white borders & chevrons (totalVerts={set2.TotalVertices})");
+
+            // 3. ColoredLaneBand + White Borders (FlipSide=true), ShutoEdgeBlocks, SpeedReductionTeeth, RumbleStripBars
+            var set3 = new JunctionMeshSet();
+            LineMeshGenerator.EmitRule(viaduct, 0f, 1f, new LineStyle { Kind = LineStyleKind.ColoredLaneBand, Color = MarkingColor.ShutoCoral, CrosswalkLength = 3.5f, FlipSide = true }, surf, set3);
+            Check(set3.ByColor.ContainsKey(MarkingColor.ShutoCoral) && set3.ByColor.ContainsKey(MarkingColor.White),
+                $"ColoredLaneBand with white borders emits both coral base and white edge ribbons (verts={set3.TotalVertices})");
+
+            var set4 = new JunctionMeshSet();
+            LineMeshGenerator.EmitRule(viaduct, 0f, 1f, new LineStyle { Kind = LineStyleKind.ShutoEdgeBlocks, Color = MarkingColor.ShutoEmerald }, surf, set4);
+            LineMeshGenerator.EmitRule(viaduct, 0f, 1f, new LineStyle { Kind = LineStyleKind.SpeedReductionTeeth, Color = MarkingColor.White, CrosswalkLength = 3.5f }, surf, set4);
+            LineMeshGenerator.EmitRule(viaduct, 0f, 1f, new LineStyle { Kind = LineStyleKind.RumbleStripBars, Color = MarkingColor.ShutoAmber, CrosswalkLength = 3.5f }, surf, set4);
+            Check(set4.ByColor.ContainsKey(MarkingColor.ShutoEmerald) && set4.ByColor.ContainsKey(MarkingColor.White) && set4.ByColor.ContainsKey(MarkingColor.ShutoAmber),
+                $"ShutoEdgeBlocks, SpeedReductionTeeth & RumbleStripBars all emit valid meshes (verts={set4.TotalVertices})");
+
+            // 3b. ShutoShoulderHatch (curved Tokyo Shuto hatched emergency shoulder)
+            var setSh = new JunctionMeshSet();
+            LineMeshGenerator.EmitRule(viaduct, 0f, 1f, new LineStyle { Kind = LineStyleKind.ShutoShoulderHatch, Color = MarkingColor.White, CrosswalkLength = 1.25f, DashLength = 0.28f, GapLength = 1.25f }, surf, setSh);
+            Check(setSh.ByColor.ContainsKey(MarkingColor.White) && setSh.TotalVertices >= 180,
+                $"ShutoShoulderHatch emits curved dual rails + diagonal hatch bars (verts={setSh.TotalVertices})");
+
+            // 4. Japanese pavement symbols: DiamondAhead, ChevronArrowSingle, SlowTriangle
+            var symSet = new JunctionMeshSet();
+            SymbolMeshGenerator.EmitSymbol(new MarkingSymbol { Kind = SymbolKind.DiamondAhead, Color = MarkingColor.White, Position = new Vec3(10, 10, 0), Width = 1.6f, Length = 3.8f }, null, surf, symSet);
+            SymbolMeshGenerator.EmitSymbol(new MarkingSymbol { Kind = SymbolKind.ChevronArrowSingle, Color = MarkingColor.White, Position = new Vec3(20, 10, 0), Width = 2.0f, Length = 2.2f }, null, surf, symSet);
+            SymbolMeshGenerator.EmitSymbol(new MarkingSymbol { Kind = SymbolKind.SlowTriangle, Color = MarkingColor.White, Position = new Vec3(30, 10, 0), Width = 1.8f, Length = 3.2f }, null, surf, symSet);
+            Check(symSet.TotalVertices >= 36, $"Japanese pavement symbols (DiamondAhead, ChevronArrowSingle, SlowTriangle) emit valid geometry (verts={symSet.TotalVertices})");
+
+            // 5. Road segment workspace + FromT/ToT sub-range trim + E_ key & EdgeCentersXYZ save/load round-trip
+            var roadWs = new JunctionWorkspace
+            {
+                Center = new Vec3(30f, 10f, 6f),
+                Radius = 35f,
+                IsRoadSegment = true
+            };
+            roadWs.SegmentCenters.Add(new Vec3(15f, 10f, 3f));
+            roadWs.SegmentCenters.Add(new Vec3(45f, 10f, 9f));
+            roadWs.Key = JunctionStoreCodec.BuildKey(roadWs.Center, 2, false, isRoadSegment: true);
+            roadWs.Anchors.Add(new JunctionAnchor { Id = "a0_2_1", Kind = AnchorKind.LaneCenter, ArmIndex = 0, Position = viaduct.A, DefaultPosition = viaduct.A, InwardDir = new Vec2(1, 0) });
+            roadWs.Anchors.Add(new JunctionAnchor { Id = "a1_2_1", Kind = AnchorKind.LaneCenter, ArmIndex = 1, Position = viaduct.D, DefaultPosition = viaduct.D, InwardDir = new Vec2(-1, 0) });
+            var laneCurve = new MarkingCurve { Id = "c_1", StartAnchorId = "a0_2_1", EndAnchorId = "a1_2_1" };
+            laneCurve.Rules.Add(new CurveRule
+            {
+                Id = "r_1",
+                FromT = 0.25f,
+                ToT = 0.75f,
+                Style = new LineStyle { Kind = LineStyleKind.ColoredLaneBand, Color = MarkingColor.ShutoSkyBlue, CrosswalkLength = 3.2f }
+            });
+            roadWs.Curves.Add(laneCurve);
+
+            var built = JunctionMesher.Build(roadWs, surf);
+            MeshData blueMesh = built.Meshes.ByColor[MarkingColor.ShutoSkyBlue];
+            float minX = float.MaxValue, maxX = float.MinValue;
+            for (int i = 0; i < blueMesh.Positions.Count; i++)
+            {
+                if (blueMesh.Positions[i].X < minX) minX = blueMesh.Positions[i].X;
+                if (blueMesh.Positions[i].X > maxX) maxX = blueMesh.Positions[i].X;
+            }
+            Check(minX > 12f && maxX < 48f, $"FromT/ToT range trim (25%..75%) accurately clips 60m lane band to [{minX:0.0}..{maxX:0.0}m]");
+
+            SavedJunctionDto dto = JunctionStoreCodec.Export(roadWs);
+            Check(dto.IsRoadSegment && dto.Key.StartsWith("E_", StringComparison.Ordinal) && dto.EdgeCentersXYZ.Count == 6,
+                $"Road segment export emits E_ key & EdgeCentersXYZ ({dto.Key}, coords={dto.EdgeCentersXYZ.Count})");
+            Check(Math.Abs(dto.Curves[0].Rules[0].FromT - 0.25f) < 1e-4f && Math.Abs(dto.Curves[0].Rules[0].ToT - 0.75f) < 1e-4f,
+                "Road segment export preserves FromT/ToT rule trim range");
+
+            // 6. Skewed Y-fork convex ridge & overlapping deck height test (prevents asphalt tearing through wide bands!)
+            var ridgeSurf = new SurfaceField(10f);
+            // Left slope rising to center ridge y=10.25 at x=0, right slope descending back to y=10.00 at x=+3
+            ridgeSurf.AddQuad(new Vec3(-3f, 10f, 0f), new Vec3(0f, 10.25f, 0f), new Vec3(0f, 10.25f, 20f), new Vec3(-3f, 10f, 20f));
+            ridgeSurf.AddQuad(new Vec3(0f, 10.25f, 0f), new Vec3(3f, 10f, 0f), new Vec3(3f, 10f, 20f), new Vec3(0f, 10.25f, 20f));
+            // Also add a lower overlapping deck piece at y=10.05 (must NOT sink paint!) and an elevated overpass at y=20.0 (must ignore!)
+            ridgeSurf.AddQuad(new Vec3(-3f, 10.05f, 0f), new Vec3(3f, 10.05f, 0f), new Vec3(3f, 10.05f, 20f), new Vec3(-3f, 10.05f, 20f));
+            ridgeSurf.AddQuad(new Vec3(-3f, 20.0f, 0f), new Vec3(3f, 20.0f, 0f), new Vec3(3f, 20.0f, 20f), new Vec3(-3f, 20.0f, 20f));
+            ridgeSurf.BuildIndex();
+            float sampleRidge = ridgeSurf.SampleY(0f, 10f, 10.02f);
+            Check(Math.Abs(sampleRidge - 10.25f) < 0.005f, $"SurfaceField picks highest same-deck overlapping patch (got {sampleRidge:0.000} vs 10.250, ignoring 20m overpass)");
+
+            var ridgeBand = new JunctionMeshSet();
+            LineMeshGenerator.EmitRule(CubicBezier.Straight(new Vec3(0, 10, 0), new Vec3(0, 10, 20)), 0f, 1f,
+                new LineStyle { Kind = LineStyleKind.ColoredLaneBand, Color = MarkingColor.ShutoCoral, CrosswalkLength = 4.2f }, ridgeSurf, ridgeBand);
+            float maxBandY = float.MinValue;
+            foreach (var p in ridgeBand.ByColor[MarkingColor.ShutoCoral].Positions)
+                if (p.Y > maxBandY) maxBandY = p.Y;
+            Check(maxBandY >= 10.255f, $"Wide 4.2m lane band subdivides across width and clears convex ridge peak (maxY={maxBandY:0.000}m)");
+
+            // 7. Shallow 3-degree off-ramp gore crossing + dangling boundary antenna pruning test (fixes left-gore spike!)
+            var goreCurves = new List<MarkingCurve>
+            {
+                // Straight highway edge from z=0 to z=35 at x=0
+                new MarkingCurve { Id = "hwy", Geometry = CubicBezier.Straight(new Vec3(0, 0, 0), new Vec3(0, 0, 35)) },
+                // Shallow off-ramp curving from (0.2, 4) across x=0 at ~3.5 deg out to (-8, 35)
+                new MarkingCurve { Id = "ramp", Geometry = new CubicBezier(new Vec3(0.3f, 0, 2f), new Vec3(-0.3f, 0, 12f), new Vec3(-2.5f, 0, 24f), new Vec3(-8f, 0, 35f)) },
+                // Top mouth closing the gore from (-8, 35) to (0, 35)
+                new MarkingCurve { Id = "top", IsBoundary = true, Geometry = CubicBezier.Straight(new Vec3(-8f, 0, 35f), new Vec3(0f, 0, 35f)) },
+                // Dangling dead-end boundary stub poking INTO the middle of the gore (must be pruned, zero spike!)
+                new MarkingCurve { Id = "stub", IsBoundary = true, Geometry = CubicBezier.Straight(new Vec3(-4f, 0, 35f), new Vec3(-1.5f, 0, 24f)) }
+            };
+            var goreFaces = PlanarTopology.ExtractEnclosedFaces(goreCurves);
+            Check(goreFaces.Count == 1 && goreFaces[0].Area > 35f,
+                $"Shallow 3.5-deg off-ramp gore with dangling stub extracts 1 clean spike-free face (count={goreFaces.Count}, area={(goreFaces.Count > 0 ? goreFaces[0].Area : 0f):0.0}m^2)");
+
+            // 8. Independent start -> end tapered lane width test (e.g. 2.4m -> 4.0m flared merge ramp!)
+            var taperSet = new JunctionMeshSet();
+            LineMeshGenerator.EmitRule(CubicBezier.Straight(new Vec3(0, 10, 0), new Vec3(0, 10, 20)), 0f, 1f,
+                new LineStyle { Kind = LineStyleKind.ShutoChevronLane, Color = MarkingColor.ShutoTerracotta, CrosswalkLength = 2.4f, EndLaneWidth = 4.0f, Width = 0.20f }, surf, taperSet);
+            MeshData tBase = taperSet.ByColor[MarkingColor.ShutoTerracotta];
+            float startHalf = 0f, endHalf = 0f;
+            for (int i = 0; i < tBase.Positions.Count; i++)
+            {
+                Vec3 p = tBase.Positions[i];
+                if (p.Z < 0.2f && Math.Abs(p.X) > startHalf) startHalf = Math.Abs(p.X);
+                if (p.Z > 19.8f && Math.Abs(p.X) > endHalf) endHalf = Math.Abs(p.X);
+            }
+            Check(Math.Abs(startHalf - 1.2f) < 0.05f && Math.Abs(endHalf - 2.0f) < 0.05f,
+                $"Tapered ShutoChevronLane smoothly widens from start={startHalf * 2f:0.00}m to end={endHalf * 2f:0.00}m");
+
+            // 9. FixedGeometry + StrokeGroupId export/import round-trip (0.0mm curve fidelity on 90-deg curved viaducts!)
+            var fixWs = new JunctionWorkspace { Key = "E_10_20_2", Center = new Vec3(10, 15, 20), IsRoadSegment = true };
+            var curvedHalf = new CubicBezier(new Vec3(0, 15, 0), new Vec3(0, 15, 12), new Vec3(8, 15, 20), new Vec3(20, 15, 20));
+            var fixCurve = new MarkingCurve { Id = "c_fx1", UseFixedGeometry = true, StrokeGroupId = "sg_1", Geometry = curvedHalf };
+            fixCurve.Rules.Add(new CurveRule { Id = "r_fx1", FromT = 0f, ToT = 1f, Style = new LineStyle { Kind = LineStyleKind.ShutoChevronLane, Color = MarkingColor.ShutoTerracotta } });
+            fixWs.Curves.Add(fixCurve);
+            SavedJunctionDto fixDto = JunctionStoreCodec.Export(fixWs);
+            var fixLive = new JunctionWorkspace { Key = "E_10_20_2", Center = new Vec3(10, 15, 20), IsRoadSegment = true };
+            JunctionStoreCodec.ApplyToWorkspace(fixDto, fixLive);
+            float midDiff = Vec2.Distance(fixLive.Curves[0].Geometry.EvaluateXZ(0.5f), curvedHalf.EvaluateXZ(0.5f));
+            Check(fixLive.Curves.Count == 1 && fixLive.Curves[0].UseFixedGeometry && fixLive.Curves[0].StrokeGroupId == "sg_1" && midDiff < 0.001f,
+                $"FixedGeometry + StrokeGroupId round-trips curved viaduct spline to 0.0mm (err={midDiff * 1000f:0.0}mm)");
+
+            // 10. CAD Trim (head tail, middle gap, end tail) + Filler protection + Free Break (Shift+Click)
+            var trimWs = new JunctionWorkspace { Key = "J_TRIM", Center = Vec3.Zero };
+            var mainLine = new MarkingCurve { Id = "c_main", Geometry = CubicBezier.Straight(new Vec3(0, 0, 0), new Vec3(0, 0, 30)) };
+            mainLine.Rules.Add(new CurveRule { Id = "r_m0", FromT = 0f, ToT = 1f, Style = new LineStyle { Kind = LineStyleKind.DoubleSolid, Color = MarkingColor.Yellow } });
+            var cross1 = new MarkingCurve { Id = "c_x1", Geometry = CubicBezier.Straight(new Vec3(-10, 0, 10), new Vec3(10, 0, 10)) };
+            cross1.Rules.Add(new CurveRule { Id = "r_x1", FromT = 0f, ToT = 1f, Style = new LineStyle { Kind = LineStyleKind.Solid, Color = MarkingColor.White } });
+            var cross2 = new MarkingCurve { Id = "c_x2", Geometry = CubicBezier.Straight(new Vec3(-10, 0, 20), new Vec3(10, 0, 20)) };
+            cross2.Rules.Add(new CurveRule { Id = "r_x2", FromT = 0f, ToT = 1f, Style = new LineStyle { Kind = LineStyleKind.Solid, Color = MarkingColor.White } });
+            trimWs.Curves.Add(mainLine);
+            trimWs.Curves.Add(cross1);
+            trimWs.Curves.Add(cross2);
+
+            var trimHits = PlanarTopology.FindAllIntersections(trimWs.Curves);
+            var trimSplits = PlanarTopology.GetTrimSplits(trimWs, mainLine, trimHits);
+            int seq = 1;
+            // Trim the middle segment [10..20m] between cross1 and cross2 -> leaves [0..10m] and [20..30m]!
+            bool okMid = PlanarTopology.TrimCurveSegment(
+                trimWs, trimHits, mainLine,
+                trimSplits[1].T, trimSplits[1].OtherCurveId, trimSplits[1].HitIndex,
+                trimSplits[2].T, trimSplits[2].OtherCurveId, trimSplits[2].HitIndex,
+                () => $"rt_{seq++}", out bool remMid, out _);
+            // Also trim head tail [0..10m] -> leaves ONLY [20..30m]!
+            bool okHead = PlanarTopology.TrimCurveSegment(
+                trimWs, trimHits, mainLine,
+                trimSplits[0].T, trimSplits[0].OtherCurveId, trimSplits[0].HitIndex,
+                trimSplits[1].T, trimSplits[1].OtherCurveId, trimSplits[1].HitIndex,
+                () => $"rt_{seq++}", out bool remHead, out _);
+            var trimOut = JunctionMesher.Build(trimWs, null);
+            float minYellowZ = float.MaxValue;
+            foreach (var p in trimOut.Meshes.ByColor[MarkingColor.Yellow].Positions)
+                if (p.Z < minYellowZ) minYellowZ = p.Z;
+            Check(okMid && okHead && !remMid && !remHead && mainLine.Rules.Count == 1 && Math.Abs(minYellowZ - 20f) < 0.25f,
+                $"CAD Trim removes middle + head tail cleanly at exact intersections (surviving yellow starts at z={minYellowZ:0.00}m)");
+
+            // Trimming a curve referenced by an AreaFiller keeps curve invisible instead of breaking the gore; standalone curve is removed
+            trimWs.Fillers.Add(new AreaFiller { Id = "f_keep", BoundaryArcs = { new BoundaryArcRef { CurveId = "c_main", T0 = 0f, T1 = 1f } } });
+            PlanarTopology.TrimCurveSegment(
+                trimWs, trimHits, mainLine,
+                trimSplits[2].T, trimSplits[2].OtherCurveId, trimSplits[2].HitIndex,
+                trimSplits[3].T, trimSplits[3].OtherCurveId, trimSplits[3].HitIndex,
+                () => $"rt_{seq++}", out bool remFillerCurve, out bool keptForFiller);
+            var solo = new MarkingCurve { Id = "c_solo", Geometry = CubicBezier.Straight(new Vec3(15, 0, 0), new Vec3(15, 0, 10)) };
+            solo.Rules.Add(new CurveRule { Id = "r_solo", FromT = 0f, ToT = 1f, Style = new LineStyle { Kind = LineStyleKind.Solid } });
+            trimWs.Curves.Add(solo);
+            PlanarTopology.TrimCurveSegment(trimWs, trimHits, solo, 0f, null, 0, 1f, null, 0, () => $"rt_{seq++}", out bool remSolo, out _);
+            Check(!remFillerCurve && keptForFiller && mainLine.Rules.Count == 0 && remSolo && trimWs.FindCurve("c_solo") == null,
+                $"CAD Trim protects AreaFiller boundary curves (kept invisible) while removing empty standalone curves");
+
+            // Free Break (Shift+Click) splits an un-intersected curve at t=0.6 so trimming [0.6..1.0] leaves [0..0.6]
+            var brkCurve = new MarkingCurve { Id = "c_brk", Geometry = CubicBezier.Straight(new Vec3(25, 0, 0), new Vec3(25, 0, 20)) };
+            brkCurve.Rules.Add(new CurveRule { Id = "r_b0", FromT = 0f, ToT = 1f, Style = new LineStyle { Kind = LineStyleKind.Solid } });
+            trimWs.Curves.Add(brkCurve);
+            bool broke = PlanarTopology.BreakCurveRuleAt(brkCurve, trimHits, 0.6f, () => $"rt_{seq++}");
+            var brkSplits = PlanarTopology.GetTrimSplits(trimWs, brkCurve, trimHits);
+            PlanarTopology.TrimCurveSegment(trimWs, trimHits, brkCurve, brkSplits[1].T, null, 0, brkSplits[2].T, null, 0, () => $"rt_{seq++}", out _, out _);
+            Check(broke && brkSplits.Count == 3 && brkCurve.Rules.Count == 1 && Math.Abs(brkCurve.Rules[0].ToT - 0.6f) < 0.01f,
+                $"CAD Free Break splits un-intersected curve at 0.60 and trims tail cleanly (remaining ToT={brkCurve.Rules[0].ToT:0.00})");
+
+            // 11. 65-degree skewed Y-fork highway seam exact rail fraction + ray-seam intersection (0.0mm lateral shift!)
+            var skewLA = CubicBezier.Straight(new Vec3(-4, 10, 0), new Vec3(-4, 10, 15));
+            var skewRA = CubicBezier.Straight(new Vec3(4, 10, -15), new Vec3(4, 10, 8));
+            var skewLB = CubicBezier.Straight(new Vec3(-4, 10, 15), new Vec3(-4, 10, 30));
+            var skewRB = CubicBezier.Straight(new Vec3(4, 10, 8), new Vec3(4, 10, 30));
+            Vec2 skewAnchor = CubicBezier.Lerp(skewLA, skewRA, 0.8125f).EvaluateXZ(0f); // (+2.5, -12.1875) on skewed seam!
+            float solvedStartFrac = CubicBezier.SolveExactEdgeRailFraction(skewLA, skewRA, skewLB, skewRB, skewAnchor);
+            float solvedRayFrac = CubicBezier.SolveSkewedSeamFraction(
+                new Vec2(2.5f, 0f), new Vec2(0f, -1f),
+                new Vec2(-4f, 0f), new Vec2(4f, -15f), 0.5f);
+            Check(Math.Abs(solvedStartFrac - 0.8125f) < 0.005f && Math.Abs(solvedRayFrac - 0.8125f) < 0.002f,
+                $"65-deg skewed Y-fork seam recovers exact rail frac (start={solvedStartFrac:0.0000}, ray={solvedRayFrac:0.0000} vs 0.8125)");
+
+            // 12. PropagateTravelRailFraction across curved same-width viaduct node (Img 1) & 1-lane -> 2-lane flush-right merge (Img 2)
+            float sameWidthNext = CubicBezier.PropagateTravelRailFraction(
+                0.76f, 10f, 10f,
+                new Vec2(-5, 0), new Vec2(5, 0), new Vec2(0.34f, 0.94f),
+                new Vec2(-2, 15), new Vec2(8, 15), new Vec2(0f, 1f));
+            float mergeRightNext = CubicBezier.PropagateTravelRailFraction(
+                0.80f, 10f, 16f, // 2.0m from right edge on 10m ramp -> must stay 2.0m from right edge on 16m highway (= 0.875)!
+                new Vec2(-5, 0), new Vec2(5, 0), new Vec2(0, 1),
+                new Vec2(-11, 12), new Vec2(5, 12), new Vec2(0, 1));
+            Check(Math.Abs(sameWidthNext - 0.76f) < 0.001f && Math.Abs(mergeRightNext - 0.875f) < 0.001f,
+                $"Multi-edge rail propagation preserves curved viaduct & flush-right Y-merge offset (same={sameWidthNext:0.000}, merge={mergeRightNext:0.000})");
+
+            // 13. Seamless ShutoShoulderHatch across multi-segment StrokeGroupId seam (zero black parallelogram gap!)
+            var hatchWs = new JunctionWorkspace { Key = "E_HATCH", Center = Vec3.Zero, IsRoadSegment = true };
+            var hatchStyle = new LineStyle { Kind = LineStyleKind.ShutoShoulderHatch, Color = MarkingColor.White, Width = 0.16f, CrosswalkLength = 2.0f, DashLength = 0.28f, GapLength = 1.25f };
+            var hs1 = new MarkingCurve { Id = "h1", UseFixedGeometry = true, StrokeGroupId = "sg_h", Geometry = CubicBezier.Straight(new Vec3(0, 0, 0), new Vec3(0, 0, 10.4f)) };
+            hs1.Rules.Add(new CurveRule { Id = "hr1", FromT = 0f, ToT = 1f, Style = hatchStyle.Clone() });
+            var hs2 = new MarkingCurve { Id = "h2", UseFixedGeometry = true, StrokeGroupId = "sg_h", Geometry = CubicBezier.Straight(new Vec3(0, 0, 10.4f), new Vec3(0, 0, 20.8f)) };
+            hs2.Rules.Add(new CurveRule { Id = "hr2", FromT = 0f, ToT = 1f, Style = hatchStyle.Clone() });
+            hatchWs.Curves.Add(hs1);
+            hatchWs.Curves.Add(hs2);
+            var hatchBuilt = JunctionMesher.Build(hatchWs, null);
+            int seamHatchVerts = 0;
+            foreach (var p in hatchBuilt.Meshes.ByColor[MarkingColor.White].Positions)
+            {
+                // Interior of the 2.0m shoulder (x in [0.4..1.6]) right at the z=10.4m half-edge seam!
+                if (p.X > 0.4f && p.X < 1.6f && Math.Abs(p.Z - 10.4f) < 0.05f)
+                    seamHatchVerts++;
+            }
+            Check(seamHatchVerts >= 2, $"ShutoShoulderHatch clips diagonal bars cleanly right across z=10.4m seam with zero black gap (seamVerts={seamHatchVerts})");
+
+            // 14. CustomName export/import round-trip persistence
+            hatchWs.CustomName = "通学路 × 沙江大道";
+            SavedJunctionDto namedDto = JunctionStoreCodec.Export(hatchWs);
+            var namedLive = new JunctionWorkspace { Key = "E_HATCH", Center = Vec3.Zero, IsRoadSegment = true };
+            JunctionStoreCodec.ApplyToWorkspace(namedDto, namedLive);
+            Check(namedLive.CustomName == "通学路 × 沙江大道", $"SavedJunctionDto round-trips CustomName cleanly ({namedLive.CustomName})");
+
+            // 15. Concave 3-arc boomerang gore Chevron fill at 45-deg covers top, middle, AND bottom with zero black holes!
+            var boomPoly = new List<Vec2>
+            {
+                new Vec2(0f, 32f),   // top sharp tip
+                new Vec2(-1.5f, 22f),
+                new Vec2(-5f, 16f),
+                new Vec2(-14f, 18f), // far-left concave ramp wing
+                new Vec2(-7f, 8f),
+                new Vec2(-3.5f, 0f),
+                new Vec2(-1.5f, -12f),
+                new Vec2(0f, -26f)   // bottom sharp tip
+            };
+            var boomSet = new JunctionMeshSet();
+            FillerMeshGenerator.EmitFiller(
+                new AreaFiller { Kind = FillerKind.Chevron, Color = MarkingColor.White, StripeWidth = 0.40f, StripeSpacing = 0.95f, AngleDeg = 45f, DrawBorder = false },
+                boomPoly, 0f, null, boomSet);
+            int topV = 0, midV = 0, botV = 0;
+            foreach (var p in boomSet.ByColor[MarkingColor.White].Positions)
+            {
+                if (p.Z > 12f) topV++;
+                else if (p.Z >= -4f && p.Z <= 12f) midV++;
+                else botV++;
+            }
+            Check(topV > 20 && midV > 40 && botV > 12,
+                $"Concave boomerang gore Chevron@45deg fills top({topV}), middle({midV}), and bottom({botV}) with zero holes");
+
+            // 16. Free-polygon AreaFiller (BoundaryArcs empty) preserves exact custom triangle even when overlapping another face & round-trips JSON!
+            var fpWs = new JunctionWorkspace { Key = "J_FP", Center = Vec3.Zero };
+            var fpFiller = new AreaFiller
+            {
+                Id = "f_tri",
+                Kind = FillerKind.Hatch,
+                Color = MarkingColor.White,
+                StripeWidth = 0.30f,
+                StripeSpacing = 0.95f,
+                AngleDeg = 45f,
+                SeedPoint = new Vec2(1f, 1f)
+            };
+            fpFiller.FallbackPolygon.Add(new Vec2(0f, 0f));
+            fpFiller.FallbackPolygon.Add(new Vec2(4f, 0f));
+            fpFiller.FallbackPolygon.Add(new Vec2(0f, 6f));
+            fpWs.Fillers.Add(fpFiller);
+            SavedJunctionDto fpDto = JunctionStoreCodec.Export(fpWs);
+            var fpLive = new JunctionWorkspace { Key = "J_FP", Center = Vec3.Zero };
+            JunctionStoreCodec.ApplyToWorkspace(fpDto, fpLive);
+            // Provide a bigger live face containing SeedPoint — free polygon MUST still keep its exact 3 vertices!
+            var biggerFace = new EnclosedFace { Area = 200f };
+            biggerFace.Polygon.AddRange(new[] { new Vec2(-10, -10), new Vec2(10, -10), new Vec2(10, 10), new Vec2(-10, 10) });
+            biggerFace.Bounds = Bounds2D.FromPoints(biggerFace.Polygon);
+            var resolvedTri = PlanarTopology.ResolveFillerPolygon(fpLive.Fillers[0], fpLive, new List<EnclosedFace> { biggerFace });
+            Check(resolvedTri.Count == 3 && Math.Abs(PlanarTopology.SignedArea(resolvedTri) - 12f) < 0.05f,
+                $"Free-polygon AreaFiller keeps exact 3-vertex triangle ({PlanarTopology.SignedArea(resolvedTri):0.0}m^2) through JSON round-trip");
+
+            // 17. Real-world sampled 3-arc highway exit-ramp gore (100+ collinear points on straight right edge + two concave Bezier arcs):
+            //     TriangulateSimpleCCW MUST recover 100% of the polygon area with ZERO dropped middle triangles!
+            var rampRight = CubicBezier.Straight(new Vec3(0f, 0f, -26f), new Vec3(0f, 0f, 32f));
+            var rampTop = new CubicBezier(new Vec3(0f, 0f, 32f), new Vec3(-2f, 0f, 18f), new Vec3(-8f, 0f, 14f), new Vec3(-18f, 0f, 18f));
+            var rampLeft = new CubicBezier(new Vec3(-18f, 0f, 18f), new Vec3(-6f, 0f, 8f), new Vec3(-1.5f, 0f, -6f), new Vec3(0f, 0f, -26f));
+            var sampledRampPoly = new List<Vec2>();
+            foreach (var b in new[] { rampRight, rampTop, rampLeft })
+            {
+                var pts = b.SampleAdaptive(0.6f, 0.01f);
+                for (int k = 0; k < pts.Count - 1; k++)
+                    sampledRampPoly.Add(pts[k].XZ);
+            }
+            float trueRampArea = Math.Abs(PlanarTopology.SignedArea(sampledRampPoly));
+            var rampTris = FillerMeshGenerator.TriangulateSimpleCCW(FillerMeshGenerator.CleanCCW(sampledRampPoly));
+            float triRampArea = 0f;
+            for (int i = 0; i + 2 < rampTris.Count; i += 3)
+                triRampArea += 0.5f * Vec2.Cross(rampTris[i + 1] - rampTris[i], rampTris[i + 2] - rampTris[i]);
+            Check(Math.Abs(triRampArea - trueRampArea) < 0.5f,
+                $"Sampled highway ramp gore triangulation recovers 100% area (tri={triRampArea:0.0}m^2 vs true={trueRampArea:0.0}m^2, verts={sampledRampPoly.Count})");
+
+            // 18. SurfaceField Y-fork gore: higher isFiller gore strip MUST NOT be ignored when a lower ramp strip overlaps same XZ
+            var ySurf = new SurfaceField(10f);
+            // Lower sloping exit ramp (isFiller = false) at y = 19.90
+            ySurf.AddQuad(new Vec3(-10, 19.90f, -10), new Vec3(10, 19.90f, -10), new Vec3(10, 19.90f, 10), new Vec3(-10, 19.90f, 10), isFiller: false);
+            // Higher main-highway middle gore (isFiller = true) at y = 20.05
+            ySurf.AddQuad(new Vec3(-5, 20.05f, -5), new Vec3(5, 20.05f, -5), new Vec3(5, 20.05f, 5), new Vec3(-5, 20.05f, 5), isFiller: true);
+            ySurf.BuildIndex();
+            float goreY = ySurf.SampleY(0f, 0f, 20.0f);
+            Check(Math.Abs(goreY - 20.05f) < 0.005f,
+                $"SurfaceField Y-fork takes higher same-deck gore filler height (got {goreY:0.000}, expected 20.050)");
+
+            // 19. SubLane 3D height-pin residual correction lifts domed elevated viaduct gore while ignoring +10m overpass,
+            //     and AreaFiller.HeightOffset lifts fill + border vertices cleanly and round-trips JSON!
+            var pinSurf = new SurfaceField(20f);
+            pinSurf.AddQuad(new Vec3(-12, 20.00f, -12), new Vec3(12, 20.00f, -12), new Vec3(12, 20.00f, 12), new Vec3(-12, 20.00f, 12));
+            // Flanking real CS2 CarLanes riding +0.05m higher on the domed bridge crest
+            pinSurf.AddHeightPin(new Vec3(-2.5f, 20.05f, 0f));
+            pinSurf.AddHeightPin(new Vec3(2.5f, 20.05f, 0f));
+            // Upper overpass CarLane +10m higher MUST be ignored!
+            pinSurf.AddHeightPin(new Vec3(0f, 30.00f, 0f));
+            pinSurf.BuildIndex();
+            float pinGoreY = pinSurf.SampleY(0f, 0f, 20.0f);
+            Check(pinGoreY >= 20.040f && pinGoreY <= 20.060f,
+                $"SurfaceField SubLane height pins lift domed viaduct gore cleanly (got {pinGoreY:0.000}, expected ~20.050)");
+
+            var liftFiller = new AreaFiller { Id = "f_lift", Kind = FillerKind.Solid, Color = MarkingColor.White, DrawBorder = true, HeightOffset = 0.04f, SeedPoint = new Vec2(0, 0) };
+            liftFiller.FallbackPolygon.AddRange(new[] { new Vec2(-2, -2), new Vec2(2, -2), new Vec2(2, 2), new Vec2(-2, 2) });
+            var liftSet = new JunctionMeshSet();
+            FillerMeshGenerator.EmitFiller(liftFiller, liftFiller.FallbackPolygon, 20f, pinSurf, liftSet);
+            float minLiftY = float.MaxValue;
+            foreach (var vp in liftSet.ByColor[MarkingColor.White].Positions)
+                if (vp.Y < minLiftY) minLiftY = vp.Y;
+            Check(minLiftY >= 20.04f + 0.04f,
+                $"AreaFiller.HeightOffset=+4cm lifts emitted fill & border vertices cleanly (minY={minLiftY:0.000})");
+
+            // 20. Tight R=2.0m 180-deg U-bend ShutoShoulderHatch keeps constant hatch bar width & zero outer radial overshoot
+            var uBend = new CubicBezier(
+                new Vec3(-2f, 0f, 6f),
+                new Vec3(-2f, 0f, -2.67f),
+                new Vec3(2f, 0f, -2.67f),
+                new Vec3(2f, 0f, 6f));
+            var uSet = new JunctionMeshSet();
+            var uStyle = new LineStyle
+            {
+                Kind = LineStyleKind.ShutoShoulderHatch,
+                Color = MarkingColor.White,
+                Width = 0.16f,
+                CrosswalkLength = 2.0f,
+                DashLength = 0.28f,
+                GapLength = 1.10f,
+                FlipSide = false // outer side of U-bend!
+            };
+            LineMeshGenerator.EmitRule(uBend, 0f, 1f, uStyle, null, uSet, 0f);
+            var uMesh = uSet.ByColor[MarkingColor.White];
+            float maxUOutDist = 0f;
+            foreach (var vp in uMesh.Positions)
+            {
+                float ct = uBend.ClosestT(vp.XZ, 32);
+                float d = Vec2.Distance(vp.XZ, uBend.EvaluateXZ(ct));
+                if (d > maxUOutDist) maxUOutDist = d;
+            }
+            Check(uMesh.VertexCount > 200 && maxUOutDist <= 2.25f,
+                $"Tight U-bend ShutoShoulderHatch stays tightly clipped within outer rail with zero stretch (verts={uMesh.VertexCount}, maxOut={maxUOutDist:0.00}m)");
+
+            // 21. LineStyle.LateralOffset shifts ColoredLaneBand unilaterally (+0.55m right) without moving left edge, and round-trips JSON!
+            var latCurve = CubicBezier.Straight(new Vec3(0f, 0f, 0f), new Vec3(0f, 0f, 20f));
+            var latSet = new JunctionMeshSet();
+            var latStyle = new LineStyle
+            {
+                Kind = LineStyleKind.ColoredLaneBand,
+                Color = MarkingColor.ShutoTerracotta,
+                CrosswalkLength = 4.2f,
+                LateralOffset = 0.55f
+            };
+            LineMeshGenerator.EmitRule(latCurve, 0f, 1f, latStyle, null, latSet, 0f);
+            float latMinX = float.MaxValue, latMaxX = float.MinValue;
+            foreach (var vp in latSet.ByColor[MarkingColor.ShutoTerracotta].Positions)
+            {
+                if (vp.X < latMinX) latMinX = vp.X;
+                if (vp.X > latMaxX) latMaxX = vp.X;
+            }
+            // Centered at +0.55 with half-width 2.10 => spans [-1.55 .. +2.65]
+            Check(Math.Abs(latMinX - (-1.55f)) < 0.02f && Math.Abs(latMaxX - 2.65f) < 0.02f,
+                $"ColoredLaneBand LateralOffset=+0.55m shifts band cleanly to [{latMinX:0.00}..{latMaxX:0.00}] (expected -1.55..+2.65)");
+
+            // 22. CAD Trim WYSIWYG: leftover intersection dots from a partially trimmed crossing curve STILL cut other curves!
+            var cutWs = new JunctionWorkspace { Key = "J_CUTDOT", Center = Vec3.Zero };
+            var vert = new MarkingCurve { Id = "c_v", Geometry = CubicBezier.Straight(new Vec3(0, 0, 0), new Vec3(0, 0, 20)) };
+            vert.Rules.Add(new CurveRule { Id = "rv", FromT = 0f, ToT = 1f, Style = new LineStyle { Kind = LineStyleKind.Solid } });
+            var horiz = new MarkingCurve { Id = "c_h", Geometry = CubicBezier.Straight(new Vec3(-10, 0, 10), new Vec3(10, 0, 10)) };
+            // Simulate horiz already trimmed away across x=0 (only left stub [-10..-4] survives)
+            horiz.Rules.Add(new CurveRule { Id = "rh", FromT = 0f, ToT = 0.30f, Style = new LineStyle { Kind = LineStyleKind.Solid } });
+            cutWs.Curves.Add(vert);
+            cutWs.Curves.Add(horiz);
+            var cutHits = PlanarTopology.FindAllIntersections(cutWs.Curves);
+            var vertSplits = PlanarTopology.GetTrimSplits(cutWs, vert, cutHits);
+            Check(vertSplits.Count == 3 && Math.Abs(vertSplits[1].T - 0.5f) < 0.01f,
+                $"Leftover intersection dot from partially trimmed curve still splits vertical line cleanly (splits={vertSplits.Count}, midT={(vertSplits.Count > 1 ? vertSplits[1].T : -1f):0.00})");
+
+            // 23. All 11 CS2-style curved road guide arrows generate valid smooth meshes within bounds
+            var allArrowKinds = new[]
+            {
+                SymbolKind.ArrowStraight, SymbolKind.ArrowLeft, SymbolKind.ArrowRight,
+                SymbolKind.ArrowStraightLeft, SymbolKind.ArrowStraightRight, SymbolKind.ArrowLeftRight,
+                SymbolKind.ArrowUTurn, SymbolKind.ArrowMergeLeft, SymbolKind.ArrowMergeRight,
+                SymbolKind.ArrowRoundaboutStraight, SymbolKind.ArrowRoundaboutLeft
+            };
+            int validArrows = 0;
+            foreach (var ak in allArrowKinds)
+            {
+                var aset = new JunctionMeshSet();
+                SymbolMeshGenerator.EmitSymbol(new MarkingSymbol { Kind = ak, Width = 1.6f, Length = 3.5f, Position = Vec3.Zero }, null, null, aset);
+                if (aset.ByColor.TryGetValue(MarkingColor.White, out var am) && am.Indices.Count >= 12)
+                    validArrows++;
+            }
+            Check(validArrows == allArrowKinds.Length,
+                $"All {allArrowKinds.Length} CS2-authentic curved road arrows emit valid barbed meshes ({validArrows}/{allArrowKinds.Length})");
+        }
+    }
+}

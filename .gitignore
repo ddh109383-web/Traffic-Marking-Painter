@@ -1,0 +1,14 @@
+# Build outputs
+bin/
+obj/
+Tests/bin/
+Tests/obj/
+
+# IDE & OS files
+.vs/
+.vscode/
+*.user
+*.suo
+*.log
+Thumbs.db
+.DS_Store

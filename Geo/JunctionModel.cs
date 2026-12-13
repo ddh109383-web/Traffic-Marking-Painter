@@ -1,0 +1,975 @@
+using System;
+using System.Collections.Generic;
+
+namespace JunctionMarkings.Geo
+{
+    public enum AnchorKind
+    {
+        LaneDivider = 0,   // Seam between two lanes (aligned to vanilla SecondaryNetLane endpoint)
+        RoadEdge = 1,      // Outer edge of carriageway / kerb seam
+        LaneCenter = 2,    // Center of a lane (great for arrows / guide lines)
+        FreePoint = 3,     // User-placed point inside the junction/roundabout
+        CurvePoint = 4,    // Point sitting at parameter t along an existing curve
+        Setback = 5,       // Anchor set 8m back along approach road (for solid approach stretches / deformed seams)
+        Corner = 6         // True kerb-to-kerb corner between two neighbouring arms (for islands & yellow boxes)
+    }
+
+    /// <summary>
+    /// One anchor point on a junction or roundabout boundary (or inside it).
+    /// Boundary anchors carry deterministic keys (ArmIndex + Kind + LateralOrder) so external saves survive entity renumbering.
+    /// </summary>
+    public sealed class JunctionAnchor
+    {
+        public string Id;
+        public AnchorKind Kind;
+        public int ArmIndex;        // -1 for free/internal anchors
+        public int LaneSlot;        // Index across the arm from left to right
+        public Vec3 Position;
+        public Vec3 DefaultPosition;// Auto-extracted default position before manual drag calibration
+        public Vec2 InwardDir;      // Unit XZ vector pointing INTO the junction/roundabout
+        public bool IsIncoming;     // True if traffic enters junction at this anchor
+        public bool IsOutgoing;     // True if traffic leaves junction at this anchor
+        public string HostCurveId;  // Only for AnchorKind.CurvePoint
+        public float HostT;         // Parameter t along HostCurveId
+    }
+
+    public enum LineStyleKind
+    {
+        None = 0,
+        Solid = 1,
+        Dashed = 2,
+        DoubleSolid = 3,
+        DoubleDashed = 4,
+        SolidDashed = 5,     // Solid on left (-X), dashed on right (+X)
+        DashedSolid = 6,     // Dashed on left (-X), solid on right (+X)
+        ThickDashed = 7,     // 0.45m wide 3m-on / 3m-off (gore / exit-entry)
+        SharkTeeth = 8,      // Yield triangles along curve (Image 2 Dutch roundabout!)
+        Crosswalk = 9,       // Zebra crossing stripes perpendicular to curve
+        BikeCrossing = 10,   // Dual dashed lines + optional red strip
+        StopLine = 11,          // Thick solid stop bar (0.30m - 0.40m)
+        RaisedCurb3D = 12,      // 3D low physical concrete/white island curb (Image 2 bus bypass!)
+        ShutoBlockLane = 13,    // Tokyo Shuto Expressway dual-edge chunky colored square blocks along both sides of a lane!
+        ShutoChevronLane = 14,  // Full colored lane band + crisp white side borders + auto-spaced directional white '>' chevrons!
+        ColoredLaneBand = 15,   // Full-width colored route/priority lane pavement band (optional crisp white borders)
+        ShutoEdgeBlocks = 16,   // Single-edge chunky Shuto colored square dashed blocks (for custom mixed-color edges)
+        SpeedReductionTeeth = 17,// Longitudinal optical speed-reduction sawtooth blocks along both sides of a lane!
+        RumbleStripBars = 18,   // Transverse deceleration / caution warning stripe bars across a lane!
+        ShutoShoulderHatch = 19 // Tokyo Shuto curved emergency shoulder: 2 parallel solid rails + angled diagonal hatch stripes!
+    }
+
+    public sealed class LineStyle
+    {
+        public LineStyleKind Kind = LineStyleKind.Solid;
+        public MarkingColor Color = MarkingColor.White;
+        public MarkingColor SecondaryColor = MarkingColor.Red; // Used by BikeCrossing infill or dual-tone
+        public float Width = 0.16f;
+        public float DashLength = 2.0f;
+        public float GapLength = 2.0f;
+        public float DoubleGap = 0.20f;
+        public float Phase = 0f;
+        public bool FlipSide = false;         // Flips shark-teeth pointing side or solid/dashed side
+        public float CrosswalkLength = 3.0f;  // Width of zebra stripes / start lane width for Shuto & shoulder styles
+        public float EndLaneWidth = 0f;       // <= 0 means uniform width == CrosswalkLength; > 0 smoothly tapers start -> end!
+        public float LateralOffset = 0f;      // Lateral shift (m) perpendicular to curve: < 0 shifts left, > 0 shifts right
+        public float SharkBase = 0.50f;
+        public float SharkHeight = 0.65f;
+        public float SharkGap = 0.25f;
+        public float CurbHeight = 0.12f;
+        public int Layer = 1;                 // 0 = pavement base, 1 = standard paint, 2 = top overlay
+
+        public LineStyle Clone() => (LineStyle)MemberwiseClone();
+    }
+
+    /// <summary>
+    /// One styled interval along a MarkingCurve, bounded either by explicit t values or by intersections with other curves.
+    /// </summary>
+    public sealed class CurveRule
+    {
+        public string Id;
+        public string FromCurveId; // Optional: clip start at intersection with this curve
+        public int FromHitIndex;   // Which intersection if curves cross multiple times
+        public float FromT = 0f;   // Fallback / resolved start t in [0, 1]
+
+        public string ToCurveId;   // Optional: clip end at intersection with this curve
+        public int ToHitIndex;
+        public float ToT = 1f;     // Fallback / resolved end t in [0, 1]
+
+        public LineStyle Style = new LineStyle();
+
+        public CurveRule Clone() => new CurveRule
+        {
+            Id = Id,
+            FromCurveId = FromCurveId,
+            FromHitIndex = FromHitIndex,
+            FromT = FromT,
+            ToCurveId = ToCurveId,
+            ToHitIndex = ToHitIndex,
+            ToT = ToT,
+            Style = Style != null ? Style.Clone() : new LineStyle()
+        };
+    }
+
+    /// <summary>
+    /// A parametric cubic Bezier curve in the junction/roundabout graph.
+    /// Can be an implicit road kerb boundary (IsBoundary = true) or a user/auto marking connection.
+    /// </summary>
+    public sealed class MarkingCurve
+    {
+        public string Id;
+        public string StartAnchorId;
+        public string EndAnchorId;
+        public bool IsBoundary;           // Implicit road kerb/arm boundary (participates in intersections & face filling, not drawn unless given a rule)
+        public bool IsStraight;           // True for crosswalk/stop straight chords
+        public bool UseFixedGeometry;     // True for exact CS2 EdgeGeometry corridor halves & bridges (0.0mm curve fidelity)
+        public string StrokeGroupId;      // Non-empty when part of a continuous multi-segment corridor stroke
+        public float StartHandleScale = 1f;
+        public float EndHandleScale = 1f;
+        public Vec2 StartHandleOffset;    // Optional manual XZ offset for handle B
+        public Vec2 EndHandleOffset;      // Optional manual XZ offset for handle C
+        public CubicBezier Geometry;      // Computed live geometry (or stored directly for boundary curves)
+        public readonly List<CurveRule> Rules = new List<CurveRule>();
+    }
+
+    public enum FillerKind
+    {
+        Solid = 0,       // Solid pavement / island / red bike lane / green bus lane
+        Hatch = 1,       // Parallel diagonal stripes (Image 1!)
+        Chevron = 2,     // V-shaped gore chevrons along axis
+        BoxGrid = 3      // Crisscross yellow/white no-stopping box grid
+    }
+
+    /// <summary>
+    /// One segment of a curved-boundary loop defining an AreaFiller.
+    /// </summary>
+    public struct BoundaryArcRef
+    {
+        public string CurveId;
+        public float T0;
+        public float T1;
+    }
+
+    public sealed class AreaFiller
+    {
+        public string Id;
+        public FillerKind Kind = FillerKind.Hatch;
+        public MarkingColor Color = MarkingColor.White;
+        public MarkingColor BorderColor = MarkingColor.White;
+        public bool DrawBorder = true;
+        public float BorderWidth = 0.18f;
+        public float StripeWidth = 0.40f;
+        public float StripeSpacing = 1.00f;
+        public float AngleDeg = 45f;      // Hatch angle in world XZ (degrees from +Z toward +X)
+        public float Phase = 0f;
+        public float Inset = 0.0f;        // Optional inset inside border
+        public float HeightOffset = 0.0f; // Optional extra vertical lift (m, 0..0.15) to clear extreme warped viaduct domes
+        public int Layer = 0;             // 0 = under lines (e.g. red bike track), 1 = same level as paint
+
+        /// <summary>Seed point inside the face (used to re-identify the face after curves move/update!).</summary>
+        public Vec2 SeedPoint;
+
+        /// <summary>Explicit curved boundary arcs (populated by PlanarTopology when face is picked).</summary>
+        public readonly List<BoundaryArcRef> BoundaryArcs = new List<BoundaryArcRef>();
+
+        /// <summary>Fallback / cached high-res boundary polygon in world XZ.</summary>
+        public readonly List<Vec2> FallbackPolygon = new List<Vec2>();
+    }
+
+    public enum SymbolKind
+    {
+        ArrowStraight = 0,
+        ArrowLeft = 1,
+        ArrowRight = 2,
+        ArrowStraightLeft = 3,
+        ArrowStraightRight = 4,
+        ArrowLeftRight = 5,
+        ArrowUTurn = 6,
+        ArrowMergeLeft = 7,
+        ArrowMergeRight = 8,
+        ArrowRoundaboutStraight = 9,
+        ArrowRoundaboutLeft = 10,
+        YieldTriangle = 11,
+        Text = 12,
+        DiamondAhead = 13,        // Japanese/Chinese crosswalk/hazard ahead hollow elongated diamond (◇)
+        ChevronArrowSingle = 14,  // Standalone bold '>' directional ramp chevron arrow
+        SlowTriangle = 15         // Japanese double-outline slow/yield triangle (徐行/减速)
+    }
+
+    public sealed class MarkingSymbol
+    {
+        public string Id;
+        public SymbolKind Kind = SymbolKind.ArrowStraight;
+        public MarkingColor Color = MarkingColor.White;
+        public string Text = "BUS";       // Used when Kind == SymbolKind.Text
+        public string HostCurveId;        // Optional: attach to a curve at HostT so it follows & bends with curve
+        public float HostT = 0.5f;
+        public float LateralOffset = 0f;  // Offset to right of HostCurveId
+        public Vec3 Position;             // World position when free-placed (or resolved position)
+        public float YawRad;              // Facing angle in radians (0 = +Z, +PI/2 = +X)
+        public float Width = 1.6f;
+        public float Length = 3.5f;
+        public bool BendAlongCurve = true;
+        public int Layer = 1;
+    }
+
+    /// <summary>One incoming/outgoing road arm meeting the junction/roundabout (for AutoSkeleton & signature matching).</summary>
+    public sealed class ArmInfo
+    {
+        public int ArmIndex;
+        public Vec3 SeamCenter;
+        public Vec2 InwardDir;
+        public float TotalWidth;
+        public float SpeedLimitKmh;
+        public readonly List<int> IncomingLaneSlots = new List<int>();
+        public readonly List<int> OutgoingLaneSlots = new List<int>();
+    }
+
+    /// <summary>A real vehicle SubLane path through the junction/roundabout (read from CS2 Node/Edge SubLanes).</summary>
+    public sealed class LanePathHint
+    {
+        public CubicBezier Curve;
+        public float Width;
+        public bool IsRoundaboutRing;
+        public bool IsBusLane;
+        public bool IsBikeLane;
+        public int StartArmIndex;
+        public int EndArmIndex;
+        public string StartAnchorId;
+        public string EndAnchorId;
+    }
+
+    public struct ReferenceCurve
+    {
+        public CubicBezier Curve;
+        public int Priority; // 0 = SecondaryNetLane (highest), 1 = EdgeNodeGeometry curb/edge, 2 = CarLane
+    }
+
+    /// <summary>
+    /// Complete pure-C# workspace representing ONE junction, ONE vanilla roundabout, or ONE multi-node roundabout cluster.
+    /// </summary>
+    public sealed class JunctionWorkspace
+    {
+        public string Key;                // Deterministic geometric signature key
+        public string CustomName = "";    // Optional user-defined name (empty = auto-resolved CS2 street names)
+        public Vec3 Center;               // World centroid of the junction/roundabout
+        public float Radius;              // Bounding radius (m)
+        public bool IsVanillaRoundabout;
+        public bool IsMultiNodeCluster;
+        public bool IsRoadSegment;        // True when editing regular road / elevated highway Edge(s) instead of a junction Node
+        public float RoundaboutInnerRadius; // > 0 for vanilla roundabouts
+        public bool HideVanillaLines = false;
+        public bool HideVanillaArrows = false;
+
+        public readonly List<ArmInfo> Arms = new List<ArmInfo>();
+        public readonly List<JunctionAnchor> Anchors = new List<JunctionAnchor>();
+        public readonly List<MarkingCurve> Curves = new List<MarkingCurve>();
+        public readonly List<AreaFiller> Fillers = new List<AreaFiller>();
+        public readonly List<MarkingSymbol> Symbols = new List<MarkingSymbol>();
+        public readonly List<LanePathHint> LanePaths = new List<LanePathHint>();
+        public readonly List<ReferenceCurve> ReferenceCurves = new List<ReferenceCurve>();
+        public readonly List<Vec3> SegmentCenters = new List<Vec3>();
+        public readonly Dictionary<string, Vec2> AnchorOffsets = new Dictionary<string, Vec2>();
+
+        public void ResetAnchorOffsets()
+        {
+            AnchorOffsets.Clear();
+            for (int i = 0; i < Anchors.Count; i++)
+            {
+                JunctionAnchor a = Anchors[i];
+                if (a.Kind != AnchorKind.FreePoint && a.Kind != AnchorKind.CurvePoint &&
+                    (a.DefaultPosition.XZ.LengthSq > 1e-6f || Math.Abs(a.DefaultPosition.Y) > 1e-6f))
+                    a.Position = a.DefaultPosition;
+            }
+        }
+
+        public JunctionAnchor FindAnchor(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return null;
+            for (int i = 0; i < Anchors.Count; i++)
+                if (Anchors[i].Id == id) return Anchors[i];
+            return null;
+        }
+
+        public MarkingCurve FindCurve(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return null;
+            for (int i = 0; i < Curves.Count; i++)
+                if (Curves[i].Id == id) return Curves[i];
+            return null;
+        }
+
+        /// <summary>
+        /// <summary>
+        /// Builds the most accurate C1 Bezier between two anchors:
+        /// 1. Snaps directly to a matching native CS2 SecondaryNetLane (vanilla white/yellow junction marking).
+        /// 2. Fits the exact parallel offset of adjacent native CS2 CarLane trajectories ("faint tire tracks"),
+        ///    averaging left &amp; right flanking CarLanes when a lane divider sits between two parallel turning lanes!
+        /// 3. Snaps directly to matching EdgeNodeGeometry curb curves or 2-segment U-island curb chains.
+        /// 4. Falls back to well-conditioned CubicBezier.Connect.
+        /// </summary>
+        public CubicBezier ConnectAnchors(Vec3 posA, Vec2 dirA, Vec3 posD, Vec2 dirD, float startScale = 1f, float endScale = 1f)
+            => ConnectAnchors(posA, dirA, posD, dirD, startScale, endScale, out _);
+
+        public CubicBezier ConnectAnchors(Vec3 posA, Vec2 dirA, Vec3 posD, Vec2 dirD, float startScale, float endScale, out string matchSource)
+        {
+            float clampedStart = CubicBezier.Clamp(startScale, 0.05f, 3.5f);
+            float clampedEnd = CubicBezier.Clamp(endScale, 0.05f, 3.5f);
+
+            // Handle longitudinal setback->mouth pairs on the same arm (inspired by TRL ResolveTravelTangents):
+            // If both tangents point in the same direction AND one already points away from the partner (dot < -0.5),
+            // flip that partner's tangent so the curve runs smoothly along the approach instead of looping back through the junction!
+            Vec2 abDir = (posD.XZ - posA.XZ).Normalized();
+            if (dirA.LengthSq > 1e-4f && dirD.LengthSq > 1e-4f)
+            {
+                Vec2 na = dirA.Normalized(), nd = dirD.Normalized();
+                if (Vec2.Dot(na, nd) > 0.70f)
+                {
+                    if (Vec2.Dot(na, abDir) > 0.55f && Vec2.Dot(nd, abDir) > 0.55f)
+                        dirD = -nd;
+                    else if (Vec2.Dot(na, -abDir) > 0.55f && Vec2.Dot(nd, -abDir) > 0.55f)
+                        dirA = -na;
+                }
+            }
+
+            // 1. Direct match to native CS2 SecondaryNetLane (Priority 0: exact vanilla junction dashed/solid marking!)
+            if (TryMatchReferenceCurve(posA, posD, maxPriority: 0, endpointTol: 1.05f, out CubicBezier exactMarking))
+            {
+                matchSource = "原版路口标线";
+                Vec3 hA = (exactMarking.B - exactMarking.A) * clampedStart;
+                Vec3 hD = (exactMarking.C - exactMarking.D) * clampedEnd;
+                return new CubicBezier(posA, posA + hA, posD + hD, posD);
+            }
+
+            // 2. Native CS2 CarLane & SecondaryNetLane parallel trajectory match (hugs faint tire tracks & adjacent dashed lines!)
+            if ((LanePaths.Count > 0 || ReferenceCurves.Count > 0) &&
+                TryFitParallelCarLane(posA, dirA, posD, dirD, clampedStart, clampedEnd, out CubicBezier carParallel))
+            {
+                matchSource = "原版车辙/标线平行拟合";
+                return carParallel;
+            }
+
+            // 3. Direct match to EdgeNodeGeometry kerb / remaining reference curves (Priority 1..2)
+            if (TryMatchReferenceCurve(posA, posD, maxPriority: 2, endpointTol: 1.25f, out CubicBezier bestRef))
+            {
+                matchSource = "原版路缘边界";
+                Vec3 hA = (bestRef.B - bestRef.A) * clampedStart;
+                Vec3 hD = (bestRef.C - bestRef.D) * clampedEnd;
+                return new CubicBezier(posA, posA + hA, posD + hD, posD);
+            }
+
+            if (ReferenceCurves.Count > 0)
+            {
+                // 4. Two-segment curb chain match (e.g., wrapping around an asymmetric highway U-island nose M)
+                // Fits a C1 cubic Bezier via 5-point least-squares along the ACTUAL two-segment curve chain (segA -> M -> segD),
+                // preserving asymmetric handle lengths (e.g. short ramp leg + long highway leg) without void-cutting or lasso loops!
+                Vec2 tA = dirA.Normalized();
+                Vec2 tD = dirD.Normalized();
+                float chord = Vec2.Distance(posA.XZ, posD.XZ);
+                if (chord > 0.5f && tA.LengthSq > 1e-4f && tD.LengthSq > 1e-4f && Vec2.Dot(tA, tD) > 0.35f)
+                {
+                    const float chainTol = 2.10f;
+                    var fromA = new List<(CubicBezier Curve, int Priority, float EndDist)>();
+                    var fromD = new List<(CubicBezier Curve, int Priority, float EndDist)>();
+                    for (int i = 0; i < ReferenceCurves.Count; i++)
+                    {
+                        ReferenceCurve rc = ReferenceCurves[i];
+                        if (rc.Priority > 1) continue; // Only SecondaryNetLane (0) & EdgeNodeGeometry curbs (1)
+                        CubicBezier b = rc.Curve;
+                        float dA0 = Vec2.Distance(posA.XZ, b.A.XZ);
+                        float dA1 = Vec2.Distance(posA.XZ, b.D.XZ);
+                        if (dA0 <= chainTol && dA0 <= dA1) fromA.Add((b, rc.Priority, dA0));
+                        else if (dA1 <= chainTol) fromA.Add((b.Reversed(), rc.Priority, dA1));
+
+                        float dD0 = Vec2.Distance(posD.XZ, b.A.XZ);
+                        float dD1 = Vec2.Distance(posD.XZ, b.D.XZ);
+                        if (dD1 <= chainTol && dD1 <= dD0) fromD.Add((b, rc.Priority, dD1));
+                        else if (dD0 <= chainTol) fromD.Add((b.Reversed(), rc.Priority, dD0));
+                    }
+
+                    Vec2 avgT = (tA + tD).Normalized();
+                    Vec2 midChord = (posA.XZ + posD.XZ) * 0.5f;
+                    float maxAllowedDepth = Math.Max(chord * 1.10f, 6f);
+                    float bestScore = float.MaxValue;
+                    CubicBezier bestSegA = default, bestSegD = default;
+                    bool foundChain = false;
+
+                    for (int i = 0; i < fromA.Count; i++)
+                    {
+                        for (int j = 0; j < fromD.Count; j++)
+                        {
+                            // Orient chain as: segA (posA -> M), segD (M -> posD)
+                            CubicBezier segA = fromA[i].Curve;
+                            CubicBezier segD = fromD[j].Curve;
+                            float gap = Vec2.Distance(segA.D.XZ, segD.A.XZ);
+                            if (gap >= 2.2f) continue;
+
+                            Vec3 cand = Vec3.Lerp(segA.D, segD.A, 0.5f);
+                            float depth = Vec2.Dot(cand.XZ - midChord, avgT);
+                            // Reject far-downstream merge points and prefer Priority 0 (SecondaryNetLane) + shallow true U-nose!
+                            if (depth > 0.4f && depth <= maxAllowedDepth)
+                            {
+                                float score = depth + (fromA[i].Priority + fromD[j].Priority) * 1.2f + (fromA[i].EndDist + fromD[j].EndDist) * 0.5f;
+                                if (score < bestScore)
+                                {
+                                    bestScore = score;
+                                    bestSegA = segA;
+                                    bestSegD = segD;
+                                    foundChain = true;
+                                }
+                            }
+                        }
+                    }
+
+                    if (foundChain)
+                    {
+                        float lenSegA = Math.Max(0.5f, bestSegA.EstimateLengthXZ(10));
+                        float lenSegD = Math.Max(0.5f, bestSegD.EstimateLengthXZ(10));
+                        float totalLen = lenSegA + lenSegD;
+                        float splitFrac = CubicBezier.Clamp(lenSegA / totalLen, 0.12f, 0.88f);
+
+                        // Transfer tiny parapet-to-paint endpoint shift smoothly along the chain
+                        Vec2 shiftA = posA.XZ - bestSegA.A.XZ;
+                        Vec2 shiftD = posD.XZ - bestSegD.D.XZ;
+
+                        Vec3 midApex = Vec3.Lerp(bestSegA.D, bestSegD.A, 0.5f);
+                        float bendA = Vec2.Distance(bestSegA.EvaluateXZ(0.5f), (bestSegA.A.XZ + bestSegA.D.XZ) * 0.5f);
+                        float bendD = Vec2.Distance(bestSegD.EvaluateXZ(0.5f), (bestSegD.A.XZ + bestSegD.D.XZ) * 0.5f);
+                        bool hasCurvedLegs = bendA > 0.12f || bendD > 0.12f;
+
+                        float lenA, lenD;
+                        bool solved;
+                        if (hasCurvedLegs)
+                        {
+                            float[] ts = { 0.18f, 0.34f, splitFrac, 0.66f, 0.82f };
+                            var targets = new Vec2[ts.Length];
+                            for (int k = 0; k < ts.Length; k++)
+                            {
+                                float s = ts[k];
+                                Vec2 chainPt = s <= splitFrac
+                                    ? bestSegA.EvaluateXZ(s / splitFrac)
+                                    : bestSegD.EvaluateXZ((s - splitFrac) / (1f - splitFrac));
+                                targets[k] = chainPt + shiftA * (1f - s) + shiftD * s;
+                            }
+                            solved = SolveTangentConstrainedHandles(posA.XZ, tA, posD.XZ, tD, ts, targets, out lenA, out lenD);
+                        }
+                        else
+                        {
+                            // Straight-chord U-nose: fit handles directly through exact U-nose apex M at splitFrac!
+                            Vec2 apexTarget = midApex.XZ + shiftA * (1f - splitFrac) + shiftD * splitFrac;
+                            float u = 1f - splitFrac;
+                            float wA = 3f * u * u * splitFrac;
+                            float wD = 3f * u * splitFrac * splitFrac;
+                            float depthM = Vec2.Dot(apexTarget - (posA.XZ * (u * u * u + wA) + posD.XZ * (wD + splitFrac * splitFrac * splitFrac)), avgT);
+                            float denomW = Math.Max(0.05f, wA * Math.Max(0.2f, Vec2.Dot(tA, avgT)) + wD * Math.Max(0.2f, Vec2.Dot(tD, avgT)));
+                            float hLen = depthM / denomW;
+                            lenA = hLen * (splitFrac / 0.5f);
+                            lenD = hLen * ((1f - splitFrac) / 0.5f);
+                            solved = lenA > 0.1f && lenD > 0.1f;
+                        }
+
+                        if (solved)
+                        {
+                            lenA = CubicBezier.Clamp(lenA, 0.25f, chord * 1.35f) * clampedStart;
+                            lenD = CubicBezier.Clamp(lenD, 0.25f, chord * 1.35f) * clampedEnd;
+
+                            // Anti-crossing guard: keep strictly < 0.92 of ray intersection so handles never cross into a lasso loop!
+                            float denom = Vec2.Cross(tA, tD);
+                            if (Math.Abs(denom) > 0.05f)
+                            {
+                                Vec2 delta = posD.XZ - posA.XZ;
+                                float u = Vec2.Cross(delta, tD) / denom;
+                                float v = Vec2.Cross(delta, tA) / denom;
+                                if (u > 0.1f && v > 0.1f)
+                                {
+                                    lenA = Math.Min(lenA, u * 0.92f);
+                                    lenD = Math.Min(lenD, v * 0.92f);
+                                }
+                            }
+
+                            matchSource = "原版U型路缘拟合";
+                            Vec3 b = new Vec3(posA.X + tA.X * lenA, (posA.Y + midApex.Y) * 0.5f, posA.Z + tA.Z * lenA);
+                            Vec3 c = new Vec3(posD.X + tD.X * lenD, (posD.Y + midApex.Y) * 0.5f, posD.Z + tD.Z * lenD);
+                            return new CubicBezier(posA, b, c, posD);
+                        }
+                    }
+                }
+            }
+
+            matchSource = "CS2原版FitCurve";
+            return CubicBezier.Connect(posA, dirA, posD, dirD, startScale, endScale);
+        }
+
+        private static bool SolveTangentConstrainedHandles(
+            Vec2 posA, Vec2 tStart, Vec2 posD, Vec2 tEndIn,
+            float[] ts, Vec2[] targets,
+            out float lenA, out float lenD)
+        {
+            lenA = lenD = 0f;
+            float a11 = 0f, a12 = 0f, a22 = 0f, rhs1 = 0f, rhs2 = 0f;
+            for (int k = 0; k < ts.Length; k++)
+            {
+                float t = ts[k];
+                float u = 1f - t;
+                float w0 = u * u * u + 3f * u * u * t;
+                float w3 = 3f * u * t * t + t * t * t;
+                Vec2 baseP = posA * w0 + posD * w3;
+                Vec2 res = targets[k] - baseP;
+                Vec2 v1 = tStart * (3f * u * u * t);
+                Vec2 v2 = tEndIn * (3f * u * t * t);
+                a11 += Vec2.Dot(v1, v1);
+                a12 += Vec2.Dot(v1, v2);
+                a22 += Vec2.Dot(v2, v2);
+                rhs1 += Vec2.Dot(v1, res);
+                rhs2 += Vec2.Dot(v2, res);
+            }
+            float det = a11 * a22 - a12 * a12;
+            if (det < 1e-6f) return false;
+            lenA = (a22 * rhs1 - a12 * rhs2) / det;
+            lenD = (a11 * rhs2 - a12 * rhs1) / det;
+            return lenA > 0.1f && lenD > 0.1f;
+        }
+
+        private bool TryMatchReferenceCurve(Vec3 posA, Vec3 posD, int maxPriority, float endpointTol, out CubicBezier bestCurve)
+        {
+            bestCurve = default;
+            float bestScore = float.MaxValue;
+            bool found = false;
+
+            for (int i = 0; i < ReferenceCurves.Count; i++)
+            {
+                ReferenceCurve rc = ReferenceCurves[i];
+                if (rc.Priority > maxPriority) continue;
+                CubicBezier b = rc.Curve;
+                float fwdA = Vec2.Distance(posA.XZ, b.A.XZ);
+                float fwdD = Vec2.Distance(posD.XZ, b.D.XZ);
+                float revA = Vec2.Distance(posA.XZ, b.D.XZ);
+                float revD = Vec2.Distance(posD.XZ, b.A.XZ);
+
+                if (fwdA <= endpointTol && fwdD <= endpointTol)
+                {
+                    float score = fwdA + fwdD + rc.Priority * 0.35f;
+                    if (score < bestScore)
+                    {
+                        bestScore = score;
+                        bestCurve = b;
+                        found = true;
+                    }
+                }
+                if (revA <= endpointTol && revD <= endpointTol)
+                {
+                    float score = revA + revD + rc.Priority * 0.35f;
+                    if (score < bestScore)
+                    {
+                        bestScore = score;
+                        bestCurve = new CubicBezier(b.D, b.C, b.B, b.A);
+                        found = true;
+                    }
+                }
+            }
+            return found;
+        }
+
+        /// <summary>
+        /// Fits a C1-smooth cubic Bezier parallel to CS2's real node CarLane trajectories (the faint tire tracks inside junctions).
+        /// Matches both exact lane centers and lane dividers/edges sitting ±halfLaneWidth from flanking CarLanes,
+        /// using 5-point tangent-constrained least-squares so endpoints have 0.0° kink and the belly hugs the tire track!
+        /// </summary>
+        private bool TryFitParallelCarLane(Vec3 posA, Vec2 dirA, Vec3 posD, Vec2 dirD, float startScale, float endScale, out CubicBezier result)
+        {
+            result = default;
+            Vec2 nDirA = dirA.LengthSq > 1e-4f ? dirA.Normalized() : Vec2.Zero;
+            Vec2 nDirD = dirD.LengthSq > 1e-4f ? dirD.Normalized() : Vec2.Zero;
+
+            bool hasCenter = false, hasPosSide = false, hasNegSide = false;
+            float bestCenterScore = float.MaxValue, bestPosScore = float.MaxValue, bestNegScore = float.MaxValue;
+            Vec2[] centerPts = null, posPts = null, negPts = null;
+            Vec2 centerT0 = Vec2.Zero, centerT1 = Vec2.Zero;
+            Vec2 posT0 = Vec2.Zero, posT1 = Vec2.Zero;
+            Vec2 negT0 = Vec2.Zero, negT1 = Vec2.Zero;
+
+            float[] ts = { 0.20f, 0.35f, 0.50f, 0.65f, 0.80f };
+
+            // Candidate parallel guides: all native CarLane trajectories + Priority-0 SecondaryNetLane markings (e.g. adjacent white dashed line!)
+            var candidates = new List<(CubicBezier Curve, float MaxLat, float Bonus)>(LanePaths.Count + 8);
+            for (int i = 0; i < LanePaths.Count; i++)
+                candidates.Add((LanePaths[i].Curve, Math.Max(3.2f, LanePaths[i].Width * 0.95f), 0f));
+            for (int i = 0; i < ReferenceCurves.Count; i++)
+            {
+                if (ReferenceCurves[i].Priority == 0)
+                    candidates.Add((ReferenceCurves[i].Curve, 4.2f, -0.35f)); // Prefer parallel to an actual adjacent vanilla lane marking!
+            }
+
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                CubicBezier srcCurve = candidates[i].Curve;
+                float maxLat = candidates[i].MaxLat;
+                float bonus = candidates[i].Bonus;
+
+                for (int rev = 0; rev < 2; rev++)
+                {
+                    CubicBezier b = rev == 0
+                        ? srcCurve
+                        : new CubicBezier(srcCurve.D, srcCurve.C, srcCurve.B, srcCurve.A);
+
+                    if (Vec2.Distance(b.A.XZ, b.D.XZ) < 1.5f) continue;
+
+                    Vec2 t0 = b.TangentXZ(0f);
+                    Vec2 t1 = b.TangentXZ(1f);
+                    if (t0.LengthSq < 1e-4f || t1.LengthSq < 1e-4f) continue;
+
+                    // Must enter & leave along the same two arm directions as the anchors
+                    if (nDirA.LengthSq > 0.5f && Vec2.Dot(t0, nDirA) < 0.70f) continue;
+                    if (nDirD.LengthSq > 0.5f && Vec2.Dot(-t1, nDirD) < 0.70f) continue;
+
+                    Vec2 dA = posA.XZ - b.A.XZ;
+                    Vec2 dD = posD.XZ - b.D.XZ;
+                    float long0 = Vec2.Dot(dA, t0);
+                    float long1 = Vec2.Dot(dD, t1);
+                    if (Math.Abs(long0) > 4.2f || Math.Abs(long1) > 4.2f) continue;
+
+                    float lat0 = Vec2.Dot(dA, t0.Right());
+                    float lat1 = Vec2.Dot(dD, t1.Right());
+                    if (Math.Abs(lat0) > maxLat || Math.Abs(lat1) > maxLat) continue;
+                    // Reject cross-lane mismatches (must stay on the same side of this CarLane/marking at both mouths)
+                    if (Math.Abs(lat0 - lat1) > 1.65f || (lat0 * lat1 < -0.25f)) continue;
+
+                    var pts = new Vec2[ts.Length];
+                    for (int k = 0; k < ts.Length; k++)
+                    {
+                        float tk = ts[k];
+                        Vec2 tan = b.TangentXZ(tk);
+                        pts[k] = b.EvaluateXZ(tk)
+                            + tan.Right() * (lat0 + (lat1 - lat0) * tk)
+                            + tan * (long0 + (long1 - long0) * tk);
+                    }
+
+                    float score = Math.Abs(long0) * 0.5f + Math.Abs(long1) * 0.5f + Math.Abs(lat0 - lat1) * 1.25f + (Math.Abs(lat0) + Math.Abs(lat1)) * 0.20f + bonus;
+                    float meanLat = (lat0 + lat1) * 0.5f;
+
+                    if (Math.Abs(meanLat) <= 0.65f)
+                    {
+                        if (score < bestCenterScore)
+                        {
+                            bestCenterScore = score;
+                            centerPts = pts;
+                            centerT0 = t0;
+                            centerT1 = t1;
+                            hasCenter = true;
+                        }
+                    }
+                    else if (meanLat > 0f)
+                    {
+                        if (score < bestPosScore)
+                        {
+                            bestPosScore = score;
+                            posPts = pts;
+                            posT0 = t0;
+                            posT1 = t1;
+                            hasPosSide = true;
+                        }
+                    }
+                    else
+                    {
+                        if (score < bestNegScore)
+                        {
+                            bestNegScore = score;
+                            negPts = pts;
+                            negT0 = t0;
+                            negT1 = t1;
+                            hasNegSide = true;
+                        }
+                    }
+                }
+            }
+
+            Vec2[] targets;
+            Vec2 tStart, tEndIn;
+            if (hasCenter)
+            {
+                targets = centerPts;
+                tStart = nDirA.LengthSq > 0.5f ? nDirA : centerT0;
+                tEndIn = nDirD.LengthSq > 0.5f ? nDirD : -centerT1;
+            }
+            else if (hasPosSide && hasNegSide)
+            {
+                // Lane divider sandwiched between two parallel turning CarLanes -> average both for exact median divider!
+                targets = new Vec2[ts.Length];
+                for (int k = 0; k < ts.Length; k++)
+                    targets[k] = (posPts[k] + negPts[k]) * 0.5f;
+                tStart = nDirA.LengthSq > 0.5f ? nDirA : (posT0 + negT0).Normalized();
+                tEndIn = nDirD.LengthSq > 0.5f ? nDirD : -(posT1 + negT1).Normalized();
+            }
+            else if (hasPosSide)
+            {
+                targets = posPts;
+                tStart = nDirA.LengthSq > 0.5f ? nDirA : posT0;
+                tEndIn = nDirD.LengthSq > 0.5f ? nDirD : -posT1;
+            }
+            else if (hasNegSide)
+            {
+                targets = negPts;
+                tStart = nDirA.LengthSq > 0.5f ? nDirA : negT0;
+                tEndIn = nDirD.LengthSq > 0.5f ? nDirD : -negT1;
+            }
+            else
+            {
+                return false;
+            }
+
+            // Solve 2x2 least-squares for handle lengths (lenA, lenD) along exact mouth tangents (tStart, tEndIn)
+            // P(t) = Base(t) + lenA * (3*(1-t)^2*t * tStart) + lenD * (3*(1-t)*t^2 * tEndIn)
+            float a11 = 0f, a12 = 0f, a22 = 0f, rhs1 = 0f, rhs2 = 0f;
+            for (int k = 0; k < ts.Length; k++)
+            {
+                float t = ts[k];
+                float u = 1f - t;
+                float w0 = u * u * u + 3f * u * u * t;
+                float w3 = 3f * u * t * t + t * t * t;
+                Vec2 baseP = posA.XZ * w0 + posD.XZ * w3;
+                Vec2 res = targets[k] - baseP;
+                Vec2 v1 = tStart * (3f * u * u * t);
+                Vec2 v2 = tEndIn * (3f * u * t * t);
+                a11 += Vec2.Dot(v1, v1);
+                a12 += Vec2.Dot(v1, v2);
+                a22 += Vec2.Dot(v2, v2);
+                rhs1 += Vec2.Dot(v1, res);
+                rhs2 += Vec2.Dot(v2, res);
+            }
+
+            float det = a11 * a22 - a12 * a12;
+            if (det < 1e-6f) return false;
+
+            float lenA = (a22 * rhs1 - a12 * rhs2) / det;
+            float lenD = (a11 * rhs2 - a12 * rhs1) / det;
+            float chord = Vec2.Distance(posA.XZ, posD.XZ);
+            if (lenA <= 0.15f || lenD <= 0.15f || lenA > chord * 1.35f || lenD > chord * 1.35f)
+                return false;
+
+            lenA *= startScale;
+            lenD *= endScale;
+            float yB = posA.Y + (posD.Y - posA.Y) * (1f / 3f);
+            float yC = posA.Y + (posD.Y - posA.Y) * (2f / 3f);
+            result = new CubicBezier(
+                posA,
+                new Vec3(posA.X + tStart.X * lenA, yB, posA.Z + tStart.Z * lenA),
+                new Vec3(posD.X + tEndIn.X * lenD, yC, posD.Z + tEndIn.Z * lenD),
+                posD);
+            return true;
+        }
+
+        /// <summary>
+        /// Minimum-norm least-squares handle shift so pulling a cubic Bezier at parameter t by delta
+        /// moves P(t) onto the exact target point without drifting.
+        /// </summary>
+        public static void ComputeBellyPullOffsets(
+            float t,
+            Vec2 delta,
+            Vec2 initStartOffset,
+            Vec2 initEndOffset,
+            out Vec2 newStartOffset,
+            out Vec2 newEndOffset)
+        {
+            float ct = CubicBezier.Clamp(t, 0.15f, 0.85f);
+            float u = 1f - ct;
+            float w1 = 3f * u * u * ct;
+            float w2 = 3f * u * ct * ct;
+            float denom = Math.Max(w1 * w1 + w2 * w2, 1e-5f);
+            newStartOffset = initStartOffset + delta * (w1 / denom);
+            newEndOffset = initEndOffset + delta * (w2 / denom);
+        }
+
+        /// <summary>
+        /// Splits a user curve at parameter t (de Casteljau subdivision) into two C1-continuous curves sharing
+        /// a new draggable FreePoint anchor at P(t), preserving exact shape (0.0mm jump) and all CurveRules.
+        /// </summary>
+        public bool SplitCurve(
+            string curveId,
+            float t,
+            Func<string, string> nextId,
+            out string leftCurveId,
+            out string rightCurveId,
+            out string midAnchorId)
+        {
+            leftCurveId = rightCurveId = midAnchorId = "";
+            int idx = Curves.FindIndex(x => x.Id == curveId);
+            if (idx < 0) return false;
+            MarkingCurve src = Curves[idx];
+            if (src.IsBoundary) return false;
+
+            RebuildCurveGeometries();
+            JunctionAnchor a0 = FindAnchor(src.StartAnchorId);
+            JunctionAnchor a1 = FindAnchor(src.EndAnchorId);
+            if (a0 == null || a1 == null) return false;
+
+            float st = CubicBezier.Clamp(t, 0.12f, 0.88f);
+            src.Geometry.Split(st, out CubicBezier leftGeo, out CubicBezier rightGeo);
+
+            midAnchorId = nextId("fp");
+            var midAnchor = new JunctionAnchor
+            {
+                Id = midAnchorId,
+                Kind = AnchorKind.FreePoint,
+                ArmIndex = -1,
+                Position = leftGeo.D,
+                InwardDir = Vec2.Zero
+            };
+            Anchors.Add(midAnchor);
+
+            leftCurveId = nextId("c");
+            rightCurveId = nextId("c");
+            var leftCurve = new MarkingCurve
+            {
+                Id = leftCurveId,
+                StartAnchorId = src.StartAnchorId,
+                EndAnchorId = midAnchorId,
+                IsStraight = src.IsStraight
+            };
+            var rightCurve = new MarkingCurve
+            {
+                Id = rightCurveId,
+                StartAnchorId = midAnchorId,
+                EndAnchorId = src.EndAnchorId,
+                IsStraight = src.IsStraight
+            };
+
+            if (!src.IsStraight)
+            {
+                Vec2 dA = a0.InwardDir.LengthSq > 1e-6f ? a0.InwardDir : (midAnchor.Position.XZ - a0.Position.XZ).Normalized();
+                Vec2 dMToA = (a0.Position.XZ - midAnchor.Position.XZ).Normalized();
+                CubicBezier baseLeft = ConnectAnchors(a0.Position, dA, midAnchor.Position, dMToA);
+                leftCurve.StartHandleOffset = leftGeo.B.XZ - baseLeft.B.XZ;
+                leftCurve.EndHandleOffset = leftGeo.C.XZ - baseLeft.C.XZ;
+
+                Vec2 dMToD = (a1.Position.XZ - midAnchor.Position.XZ).Normalized();
+                Vec2 dD = a1.InwardDir.LengthSq > 1e-6f ? a1.InwardDir : (midAnchor.Position.XZ - a1.Position.XZ).Normalized();
+                CubicBezier baseRight = ConnectAnchors(midAnchor.Position, dMToD, a1.Position, dD);
+                rightCurve.StartHandleOffset = rightGeo.B.XZ - baseRight.B.XZ;
+                rightCurve.EndHandleOffset = rightGeo.C.XZ - baseRight.C.XZ;
+            }
+
+            // Remap existing rules onto left [0..st] and right [st..1]
+            for (int r = 0; r < src.Rules.Count; r++)
+            {
+                CurveRule rule = src.Rules[r];
+                float r0 = CubicBezier.Clamp(rule.FromT, 0f, 1f);
+                float r1 = CubicBezier.Clamp(rule.ToT, 0f, 1f);
+                if (r1 < r0) { float tmp = r0; r0 = r1; r1 = tmp; }
+
+                if (r0 < st - 1e-4f)
+                {
+                    leftCurve.Rules.Add(new CurveRule
+                    {
+                        Id = nextId("r"),
+                        FromT = CubicBezier.Clamp(r0 / st, 0f, 1f),
+                        ToT = CubicBezier.Clamp(Math.Min(r1, st) / st, 0f, 1f),
+                        Style = rule.Style.Clone()
+                    });
+                }
+                if (r1 > st + 1e-4f)
+                {
+                    float inv = 1f / (1f - st);
+                    rightCurve.Rules.Add(new CurveRule
+                    {
+                        Id = nextId("r"),
+                        FromT = CubicBezier.Clamp((Math.Max(r0, st) - st) * inv, 0f, 1f),
+                        ToT = CubicBezier.Clamp((r1 - st) * inv, 0f, 1f),
+                        Style = rule.Style.Clone()
+                    });
+                }
+            }
+
+            if (leftCurve.Rules.Count == 0 && src.Rules.Count > 0)
+                leftCurve.Rules.Add(new CurveRule { Id = nextId("r"), FromT = 0f, ToT = 1f, Style = src.Rules[0].Style.Clone() });
+            if (rightCurve.Rules.Count == 0 && src.Rules.Count > 0)
+                rightCurve.Rules.Add(new CurveRule { Id = nextId("r"), FromT = 0f, ToT = 1f, Style = src.Rules[0].Style.Clone() });
+
+            Curves.RemoveAt(idx);
+            Curves.Insert(idx, rightCurve);
+            Curves.Insert(idx, leftCurve);
+            RebuildCurveGeometries();
+            return true;
+        }
+
+        /// <summary>Recomputes all non-boundary MarkingCurve geometries from their anchors and handle parameters.</summary>
+        public void RebuildCurveGeometries()
+        {
+            // Keep implicit mouth_{armIndex} chords synced if user dragged any outer arm anchor to calibrate it
+            for (int i = 0; i < Curves.Count; i++)
+            {
+                MarkingCurve c = Curves[i];
+                if (!c.IsBoundary || c.Id == null || !c.Id.StartsWith("mouth_", StringComparison.Ordinal)) continue;
+                if (!int.TryParse(c.Id.Substring(6), out int armIdx)) continue;
+                JunctionAnchor first = null, last = null;
+                for (int k = 0; k < Anchors.Count; k++)
+                {
+                    JunctionAnchor a = Anchors[k];
+                    if (a.ArmIndex != armIdx || a.Kind == AnchorKind.Setback || a.Kind == AnchorKind.Corner) continue;
+                    if (first == null) first = a;
+                    last = a;
+                }
+                if (first != null && last != null && first != last)
+                    c.Geometry = CubicBezier.Straight(first.Position, last.Position);
+            }
+
+            // First update CurvePoint anchors hosted on boundary/primary curves
+            for (int pass = 0; pass < 2; pass++)
+            {
+                for (int i = 0; i < Anchors.Count; i++)
+                {
+                    JunctionAnchor a = Anchors[i];
+                    if (a.Kind == AnchorKind.CurvePoint && !string.IsNullOrEmpty(a.HostCurveId))
+                    {
+                        MarkingCurve host = FindCurve(a.HostCurveId);
+                        if (host != null)
+                        {
+                            a.Position = host.Geometry.Evaluate(a.HostT);
+                            a.InwardDir = host.Geometry.TangentXZ(a.HostT);
+                        }
+                    }
+                }
+
+                for (int i = 0; i < Curves.Count; i++)
+                {
+                    MarkingCurve c = Curves[i];
+                    if (c.IsBoundary || c.UseFixedGeometry) continue;
+                    JunctionAnchor a0 = FindAnchor(c.StartAnchorId);
+                    JunctionAnchor a1 = FindAnchor(c.EndAnchorId);
+                    if (a0 == null || a1 == null) continue;
+
+                    CubicBezier baseCurve;
+                    if (c.IsStraight)
+                    {
+                        baseCurve = CubicBezier.Straight(a0.Position, a1.Position);
+                    }
+                    else
+                    {
+                        Vec2 d0 = a0.InwardDir.LengthSq > 1e-6f ? a0.InwardDir : (a1.Position.XZ - a0.Position.XZ).Normalized();
+                        Vec2 d1 = a1.InwardDir.LengthSq > 1e-6f ? a1.InwardDir : (a0.Position.XZ - a1.Position.XZ).Normalized();
+                        baseCurve = ConnectAnchors(a0.Position, d0, a1.Position, d1, c.StartHandleScale, c.EndHandleScale);
+                    }
+
+                    Vec3 b = new Vec3(baseCurve.B.X + c.StartHandleOffset.X, baseCurve.B.Y, baseCurve.B.Z + c.StartHandleOffset.Z);
+                    Vec3 cc = new Vec3(baseCurve.C.X + c.EndHandleOffset.X, baseCurve.C.Y, baseCurve.C.Z + c.EndHandleOffset.Z);
+                    c.Geometry = new CubicBezier(baseCurve.A, b, cc, baseCurve.D);
+                }
+            }
+
+            // Update attached symbols
+            for (int i = 0; i < Symbols.Count; i++)
+            {
+                MarkingSymbol sym = Symbols[i];
+                if (!string.IsNullOrEmpty(sym.HostCurveId))
+                {
+                    MarkingCurve host = FindCurve(sym.HostCurveId);
+                    if (host != null)
+                    {
+                        Vec3 p = host.Geometry.Evaluate(sym.HostT);
+                        Vec2 tan = host.Geometry.TangentXZ(sym.HostT);
+                        Vec2 right = tan.Right();
+                        sym.Position = new Vec3(p.X + right.X * sym.LateralOffset, p.Y, p.Z + right.Z * sym.LateralOffset);
+                        sym.YawRad = (float)Math.Atan2(tan.X, tan.Z);
+                    }
+                }
+            }
+        }
+    }
+}
