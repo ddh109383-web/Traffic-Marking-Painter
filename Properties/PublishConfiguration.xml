@@ -6,27 +6,21 @@
   <ShortDescription Value="Purely cosmetic junction, roundabout &amp; road marking studio with Japanese-style expressway markings, CAD Trim, curved gore fills, and 12 languages. Zero save pollution." />
   <LongDescription># Traffic Marking Painter
 
-独立 *Cities: Skylines II* 纯外观路口、环岛与道路精细画线模组（零 Harmony 补丁，不修改行车寻路与车道路权，外置 JSON 存档绝不污染原版存档，内置全部 12 种游戏语言）。
-
 A standalone, **100% cosmetic** road, junction, and roundabout marking studio for **Cities: Skylines II** — zero Harmony patches, zero traffic AI changes, and zero save-file pollution.
 
 ## Key Features
 - **Full Road &amp; Junction Coverage**: Standard intersections, vanilla roundabouts, multi-node custom roundabouts, width-transition / Node Controller stretched nodes, regular road segments, and multi-segment curved viaducts.
 - **C¹ Smooth Curves &amp; Continuous Follow-Draw**: Auto-snaps to vanilla lane dividers and carriageway edges. Click-and-follow across multiple viaduct segments, detach &amp; drag endpoints independently, adjust tapered start/end widths, lateral offsets, and 0.2%-precision trim ranges.
 - **Japanese-Style &amp; Standard Line Library**: Solid, dashed, double-solid, solid-dashed, wide dashed, stop bars, shark-teeth yield triangles, crosswalks, bike crossings, 3D low curbs, Japanese-style dual-edge color blocks, terracotta `&gt;` chevron lanes, full-lane color bands, curved hatched shoulders, fishbone speed teeth, and rumble strips.
-- **CAD Trim &amp; Break (`X`)**: Cut overhanging lines cleanly at any visible intersection, drag-sweep fence trim, or `Shift + Click` free break without damaging filled gore islands.
+- **CAD Trim &amp; Break**: Cut overhanging lines cleanly at any visible intersection, drag-sweep fence trim, or free break without damaging filled gore islands.
 - **Curved Gore &amp; Free Polygon Fills**: Automatic DCEL closed-face detection plus free polygon mode for gaps; diagonal hatch, V-chevron hatch, solid fill, and no-stopping box grids with 1° angle tuning and viaduct height offset.
 - **CS2-Style Road Arrows &amp; System TrueType Text**: 11 curved directional/merge/roundabout arrows, Japanese road symbols, and vector pavement text rendered directly from installed Windows TrueType fonts.
 - **12 Built-in Languages**: Automatically follows your game language (`en-US`, `zh-HANS`, `zh-HANT`, `ja-JP`, `ko-KR`, `de-DE`, `fr-FR`, `es-ES`, `it-IT`, `pt-BR`, `pl-PL`, `ru-RU`), with template export and custom overrides in `ModsSettings/JunctionMarkings/lang/`.
 - **Zero-Pollution External Storage**: Stored in `ModsData/JunctionMarkings/Saves/`, with per-junction JSON import/export, safe vanilla hiding, and 1-click citywide restore.
 
-## Controls
-- **Toolbar Icon** (top-left) to open/close; **Esc** to close.
-- **`H`**: Toggle clean preview (hide all anchors and guides).
-- **`X`**: Enter CAD Trim mode.
-- **`[ / ]`**: Rotate arrows, symbols, or hatch angles.
-- **`Ctrl+Z` / `Ctrl+Y`**: Undo / Redo.
-- **`Delete`**: Delete selected marking, fill, or symbol.</LongDescription>
+---
+
+**中文简介**：独立 *Cities: Skylines II* 纯外观路口、环岛与道路精细画线模组，支持日式与常规全套标线、CAD 剪切、弧边导流岛填充、原版风格箭头与路面文字。零 Harmony 补丁，不修改行车寻路与车道路权，外置 JSON 存档绝不污染原版存档，内置全部 12 种游戏语言。</LongDescription>
   <Thumbnail Value="Assets/Cover/TrafficMarkingPainter_Cover.jpg" />
   <Screenshot Value="Assets/Cover/TrafficMarkingPainter_InGame_1.jpg" />
   <Screenshot Value="Assets/Cover/TrafficMarkingPainter_InGame_2.jpg" />

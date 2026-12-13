@@ -1,7 +1,5 @@
 # Traffic Marking Painter
 
-独立 *Cities: Skylines II* 纯外观路口、环岛与道路精细画线模组（零 Harmony 补丁，不修改行车寻路与车道路权，外置 JSON 存档绝不污染原版存档，内置全部 12 种游戏语言）。
-
 A standalone, **100% cosmetic** road, junction, and roundabout marking studio for **Cities: Skylines II** — zero Harmony patches, zero traffic AI changes, and zero save-file pollution.
 
 ## Features
@@ -11,7 +9,7 @@ A standalone, **100% cosmetic** road, junction, and roundabout marking studio fo
 - **C¹ Smooth Curves & Pen-Tool Sculpting**
   Automatically snaps to vanilla lane dividers and carriageway edges. Supports continuous click-and-follow painting across multiple viaduct segments, independent endpoint detachment & dragging, lateral offsets, tapered start/end lane widths, and 0.2%-precision trim ranges.
 - **CAD Trim / Break & Intersection Restyling**
-  Precision trim (`X`) cleanly cuts overhanging lines at any visible intersection, supports drag-sweep fence trimming and `Shift + Click` free breaking without damaging filled gore islands, and allows restyling any sub-segment between two intersections.
+  Precision CAD Trim cleanly cuts overhanging lines at any visible intersection, supports drag-sweep fence trimming and free breaking without damaging filled gore islands, and allows restyling any sub-segment between two intersections.
 - **Curved Gore & Free Polygon Fills**
   Uses planar half-edge topology (DCEL) to auto-detect minimal enclosed curved faces, plus a free polygon mode to patch any gap. Supports diagonal hatch, V-chevron hatch, solid fill, and no-stopping box grids with 1° angle tuning and viaduct height offset.
 - **Japanese-Style & Full Road Marking Library**
@@ -21,11 +19,6 @@ A standalone, **100% cosmetic** road, junction, and roundabout marking studio fo
 - **Zero-Pollution External Storage & Vanilla Recovery**
   Markings are saved externally to `ModsData/JunctionMarkings/Saves/<CityId>/<SaveId>.json`, with per-junction JSON import/export, automatic restoration of hidden vanilla markings before saving, and 1-click citywide recovery.
 
-## Shortcuts
+---
 
-- **`H`** — Toggle clean preview (hide/show all anchors and guides)
-- **`X`** — Enter CAD Trim mode
-- **`[ / ]`** — Rotate arrows, symbols, or hatch angles
-- **`Ctrl+Z` / `Ctrl+Y`** — Undo / Redo
-- **`Delete`** — Delete selected marking, fill, or symbol
-- **`Esc`** — Close tool
+**中文简介**：独立 *Cities: Skylines II* 纯外观路口、环岛与道路精细画线模组，支持日式与常规全套标线、CAD 剪切、弧边导流岛填充、原版风格箭头与路面文字。零 Harmony 补丁，不修改行车寻路与车道路权，外置 JSON 存档绝不污染原版存档，内置全部 12 种游戏语言。
