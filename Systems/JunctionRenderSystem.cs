@@ -36,11 +36,8 @@ namespace JunctionMarkings
             public List<EnclosedFace> Faces = new List<EnclosedFace>();
             public readonly List<GameObject> Objects = new List<GameObject>();
             public readonly List<Mesh> Meshes = new List<Mesh>();
-            public readonly List<Material> OwnedMaterials = new List<Material>();
-            public readonly List<Texture2D> OwnedTextures = new List<Texture2D>();
             public bool Dirty = true;
             public int VertexCount;
-            public int DecalTileCount;
 
             // Pre-sampled overlay geometry cache (eliminates per-frame SampleAdaptive + SurfaceField.SampleY storms on long highway corridors!)
             public bool OverlayCacheDirty = true;
@@ -58,18 +55,8 @@ namespace JunctionMarkings
         private readonly Dictionary<string, JunctionEntry> m_Entries = new Dictionary<string, JunctionEntry>();
         private GameObject m_Root;
         public int Revision { get; private set; }
-        public bool UseDecalProjection { get; private set; } = true;
 
         internal IReadOnlyDictionary<string, JunctionEntry> Entries => m_Entries;
-
-        public void SetUseDecalProjection(bool enabled)
-        {
-            if (UseDecalProjection == enabled) return;
-            UseDecalProjection = enabled;
-            foreach (JunctionEntry entry in m_Entries.Values)
-                entry.Dirty = true;
-            Revision++;
-        }
 
         [Preserve]
         protected override void OnCreate()
@@ -305,36 +292,8 @@ namespace JunctionMarkings
                 EnsureRoot();
                 Vec3 origin = entry.Workspace.Center;
 
-                bool usedDecal = false;
-                if (UseDecalProjection)
-                {
-                    try
-                    {
-                        int tileCount = DecalBakeRenderer.BuildDecalProjectors(
-                            built.Meshes, m_Root.transform, entry.Key,
-                            entry.Objects, entry.OwnedMaterials, entry.OwnedTextures);
-                        if (tileCount >= 0)
-                        {
-                            usedDecal = true;
-                            entry.DecalTileCount = tileCount;
-                            entry.VertexCount = built.Meshes.TotalVertices;
-                        }
-                    }
-                    catch (Exception dex)
-                    {
-                        Mod.Log.Error($"JunctionRenderSystem: decal bake failed for {entry.Key}, falling back to 3D mesh: {dex}");
-                        DestroyEntryVisuals(entry);
-                        usedDecal = false;
-                    }
-                }
-
                 foreach (var kv in built.Meshes.ByColor)
                 {
-                    // When HDRP Decal projection is active, all flat paint colors are projected via DecalProjectors;
-                    // only 3D raised curbs (MarkingColor.Concrete) keep real 3D MeshRenderers.
-                    if (usedDecal && kv.Key != MarkingColor.Concrete)
-                        continue;
-
                     MeshData data = kv.Value;
                     if (data.VertexCount == 0 || data.Indices.Count == 0) continue;
 
@@ -358,8 +317,7 @@ namespace JunctionMarkings
 
                     entry.Meshes.Add(mesh);
                     entry.Objects.Add(go);
-                    if (!usedDecal)
-                        entry.VertexCount += data.VertexCount;
+                    entry.VertexCount += data.VertexCount;
                 }
             }
             catch (Exception ex)
@@ -380,16 +338,9 @@ namespace JunctionMarkings
                 if (entry.Objects[i] != null) UnityEngine.Object.Destroy(entry.Objects[i]);
             for (int i = 0; i < entry.Meshes.Count; i++)
                 if (entry.Meshes[i] != null) UnityEngine.Object.Destroy(entry.Meshes[i]);
-            for (int i = 0; i < entry.OwnedMaterials.Count; i++)
-                if (entry.OwnedMaterials[i] != null) UnityEngine.Object.Destroy(entry.OwnedMaterials[i]);
-            for (int i = 0; i < entry.OwnedTextures.Count; i++)
-                if (entry.OwnedTextures[i] != null) UnityEngine.Object.Destroy(entry.OwnedTextures[i]);
             entry.Objects.Clear();
             entry.Meshes.Clear();
-            entry.OwnedMaterials.Clear();
-            entry.OwnedTextures.Clear();
             entry.VertexCount = 0;
-            entry.DecalTileCount = 0;
         }
 
         internal static Mesh UploadMesh(MeshData data, Vec3 origin, string name)

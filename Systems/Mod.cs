@@ -15,7 +15,7 @@ namespace JunctionMarkings
         public const string kModName = "JunctionMarkings";
         public const string kDisplayName = "Traffic Marking Painter";
         public const string kDisplayNameZh = "交通标线画家";
-        public const string kVersion = "0.2.2";
+        public const string kVersion = "0.2.3";
 
         public static readonly ILog Log = LogManager.GetLogger($"{kModName}.{nameof(Mod)}").SetShowsErrorsInUI(false);
         internal static string ModDirectory { get; private set; }
@@ -80,7 +80,6 @@ namespace JunctionMarkings
             if (!string.IsNullOrEmpty(ModDirectory))
                 UIManager.defaultUISystem?.RemoveHostLocation("junctionmarkings", ModDirectory);
             MarkingMaterials.DisposeAll();
-            DecalBakeRenderer.DisposeCache();
         }
     }
 }

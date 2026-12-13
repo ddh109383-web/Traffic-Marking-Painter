@@ -176,8 +176,8 @@ namespace JunctionMarkings
                 tex.Compress(false);
             }
             catch { }
-            // Release CPU-side shadow copy immediately after GPU upload
-            tex.Apply(true, true);
+            // Release CPU-side shadow copy immediately after GPU upload (mipmaps were already built before Compress!)
+            tex.Apply(false, true);
             return tex;
         }
 

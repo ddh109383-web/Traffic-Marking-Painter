@@ -120,17 +120,6 @@ namespace JunctionMarkings
                 PublishNow();
             }));
 
-            AddBinding(new TriggerBinding<bool>("JunctionMarkings", "setUseDecalProjection", on =>
-            {
-                var render = JunctionRenderSystem.Instance;
-                if (render == null) return;
-                render.SetUseDecalProjection(on);
-                m_Toast = on
-                    ? "已切换至 HDRP 道路贴花投影（仅投射道路层，自动贴合曲桥坡面）"
-                    : "已切换至 3D 网格贴地渲染";
-                PublishNow();
-            }));
-
             AddBinding(new TriggerBinding<bool>("JunctionMarkings", "setBendLockTangent", locked =>
             {
                 var tool = JunctionMarkingTool.Instance;
@@ -815,9 +804,6 @@ namespace JunctionMarkings
                 IntersectionCount = entry?.Intersections.Count ?? 0,
                 FaceCount = entry?.Faces.Count ?? 0,
                 VertexCount = entry?.VertexCount ?? 0,
-                DecalTileCount = entry?.DecalTileCount ?? 0,
-                UseDecalProjection = render?.UseDecalProjection ?? true,
-                DecalShaderName = DecalBakeRenderer.ResolvedShaderName,
                 HideVanillaLines = ws?.HideVanillaLines ?? false,
                 HideVanillaArrows = ws?.HideVanillaArrows ?? false,
                 CanUndo = entry != null && entry.UndoStack.Count > 0,
