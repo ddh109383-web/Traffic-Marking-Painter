@@ -308,14 +308,23 @@ namespace JunctionMarkings
                 bool usedDecal = false;
                 if (UseDecalProjection)
                 {
-                    int tileCount = DecalBakeRenderer.BuildDecalProjectors(
-                        built.Meshes, m_Root.transform, entry.Key,
-                        entry.Objects, entry.OwnedMaterials, entry.OwnedTextures);
-                    if (tileCount >= 0)
+                    try
                     {
-                        usedDecal = true;
-                        entry.DecalTileCount = tileCount;
-                        entry.VertexCount = built.Meshes.TotalVertices;
+                        int tileCount = DecalBakeRenderer.BuildDecalProjectors(
+                            built.Meshes, m_Root.transform, entry.Key,
+                            entry.Objects, entry.OwnedMaterials, entry.OwnedTextures);
+                        if (tileCount >= 0)
+                        {
+                            usedDecal = true;
+                            entry.DecalTileCount = tileCount;
+                            entry.VertexCount = built.Meshes.TotalVertices;
+                        }
+                    }
+                    catch (Exception dex)
+                    {
+                        Mod.Log.Error($"JunctionRenderSystem: decal bake failed for {entry.Key}, falling back to 3D mesh: {dex}");
+                        DestroyEntryVisuals(entry);
+                        usedDecal = false;
                     }
                 }
 

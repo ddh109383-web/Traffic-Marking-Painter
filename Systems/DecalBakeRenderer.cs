@@ -73,6 +73,7 @@ namespace JunctionMarkings
                         s_DecalTemplate = cand;
                         ResolvedShaderName = cand.shader != null ? cand.shader.name : cand.name;
                         Mod.Log.Info($"DecalBakeRenderer: resolved fallback material '{cand.name}' shader='{ResolvedShaderName}'");
+                        LogTemplateProperties(cand);
                         return true;
                     }
                 }
@@ -114,7 +115,7 @@ namespace JunctionMarkings
                 if (tex == null)
                     continue;
 
-                Material mat = CreateDecalMaterial(tex, $"JM_DecalMat_{entryKey}_{i}");
+                Material mat = CreateDecalMaterial(tex, tile, $"JM_DecalMat_{entryKey}_{i}");
                 if (mat == null)
                 {
                     UnityEngine.Object.Destroy(tex);
@@ -166,11 +167,12 @@ namespace JunctionMarkings
                 filterMode = FilterMode.Trilinear,
                 anisoLevel = 8
             };
-            tex.LoadRawTextureData(tile.RgbaBytes);
+            // Upload mip 0 only (LoadRawTextureData rejects mip0-only byte[] when mipChain=true!)
+            tex.SetPixelData(tile.RgbaBytes, 0, 0);
             tex.Apply(true, false);
             try
             {
-                // Fast DXT5 compression cuts VRAM & Decal Atlas bandwidth by 4x (e.g. 1024x1024 -> ~1.3 MB)
+                // Fast DXT5 compression cuts VRAM & Decal bandwidth by 4x (e.g. 1024x1024 -> ~1.3 MB)
                 tex.Compress(false);
             }
             catch { }
@@ -179,7 +181,7 @@ namespace JunctionMarkings
             return tex;
         }
 
-        private static Material CreateDecalMaterial(Texture2D baseMap, string name)
+        private static Material CreateDecalMaterial(Texture2D baseMap, DecalRasterizer.TileBitmap tile, string name)
         {
             Material mat = s_DecalShader != null
                 ? new Material(s_DecalShader)
@@ -199,9 +201,21 @@ namespace JunctionMarkings
             if (mat.HasProperty("_AffectAO")) mat.SetFloat("_AffectAO", 0f);
             if (mat.HasProperty("_AffectSmoothness")) mat.SetFloat("_AffectSmoothness", 0f);
             if (mat.HasProperty("_AffectEmission")) mat.SetFloat("_AffectEmission", 0f);
+            if (mat.HasProperty("_NormalOpacity")) mat.SetFloat("_NormalOpacity", 0f);
+            if (mat.HasProperty("_MaskMapOpacity")) mat.SetFloat("_MaskMapOpacity", 0f);
+            if (mat.HasProperty("_MetallicOpacity")) mat.SetFloat("_MetallicOpacity", 0f);
+            if (mat.HasProperty("_SmoothnessOpacity")) mat.SetFloat("_SmoothnessOpacity", 0f);
             if (mat.HasProperty("_DecalBlend")) mat.SetFloat("_DecalBlend", 1f);
             if (mat.HasProperty("_AlbedoBlend")) mat.SetFloat("_AlbedoBlend", 1f);
             if (mat.HasProperty("_DrawOrder")) mat.SetFloat("_DrawOrder", kDecalDrawOrder);
+            if (mat.HasProperty("colossal_LodFade")) mat.SetFloat("colossal_LodFade", 1f);
+            if (mat.HasProperty("colossal_TextureArea")) mat.SetVector("colossal_TextureArea", new Vector4(0f, 0f, 1f, 1f));
+            if (mat.HasProperty("colossal_MeshSize")) mat.SetVector("colossal_MeshSize", new Vector4(tile.SpanX, tile.ProjectionDepth, tile.SpanZ, 1f));
+            if (mat.HasProperty("colossal_DecalLayerMask"))
+            {
+                float roadsBits = BitConverter.ToSingle(BitConverter.GetBytes((int)kRoadsOnlyLayer), 0);
+                mat.SetFloat("colossal_DecalLayerMask", roadsBits);
+            }
 
             try
             {
@@ -213,6 +227,21 @@ namespace JunctionMarkings
             }
 
             return mat;
+        }
+
+        private static void LogTemplateProperties(Material template)
+        {
+            try
+            {
+                Shader sh = template?.shader;
+                if (sh == null) return;
+                int n = sh.GetPropertyCount();
+                var names = new List<string>(n);
+                for (int i = 0; i < n; i++)
+                    names.Add(sh.GetPropertyName(i));
+                Mod.Log.Info($"DecalBakeRenderer: template shader properties ({n}): {string.Join(", ", names)}");
+            }
+            catch { }
         }
     }
 }
