@@ -71,6 +71,7 @@ namespace JunctionMarkings
         public bool BendLockTangent { get; set; } = false;
         public bool BendDetachEndpoint { get; set; } = true;
         public bool ShowSetbackAnchors { get; set; } = false;
+        public bool ShowDoubleLineAnchors { get; set; } = false;
         public int PickTargetFilter { get; set; } = 0; // 0 = Auto (junction near node, road on mid-edge), 1 = Junction only, 2 = Road segment only
         public float ActiveRuleFromT { get; set; } = 0f;
         public float ActiveRuleToT { get; set; } = 1f;
@@ -85,6 +86,8 @@ namespace JunctionMarkings
         private bool m_TrimClickActive;
         private bool m_TrimFenceActive;
         private Vec2 m_TrimClickStartXZ;
+        private Vec2 m_LastCursorXZ;
+        private bool m_HasLastCursor;
         private readonly Plane[] m_FrustumPlanes = new Plane[6];
 
         public static bool IsFullLaneStyle(LineStyleKind k) =>
@@ -195,6 +198,38 @@ namespace JunctionMarkings
             return curve;
         }
 
+        public bool AlignSelectedCurveEndpoint(bool isStart, int side)
+        {
+            var entry = ActiveEntry;
+            if (entry?.Workspace == null || string.IsNullOrEmpty(SelectedCurveId))
+                return false;
+            MarkingCurve c = entry.Workspace.FindCurve(SelectedCurveId);
+            if (c == null || c.IsBoundary)
+                return false;
+
+            Vec2 screenRight = Vec2.Zero;
+            Camera cam = Camera.main;
+            if (cam != null)
+            {
+                Vector3 r = cam.transform.right;
+                screenRight = new Vec2(r.x, r.z);
+            }
+
+            PushUndo(entry);
+            bool ok = entry.Workspace.AlignCurveEndpointToDoubleLine(
+                SelectedCurveId, isStart, side, screenRight, p => $"{p}_{m_Seq++}");
+            if (!ok) return false;
+
+            JunctionRenderSystem.Instance.MarkDirty(entry.Key);
+            StatusHint = side < 0
+                ? "已将当前标线端点贴齐左侧黄线"
+                : side > 0
+                    ? "已将当前标线端点贴齐右侧黄线"
+                    : "已将当前标线端点对齐双线中心";
+            UiRevision++;
+            return true;
+        }
+
         public bool ResetAllAnchorOffsets()
         {
             var entry = ActiveEntry;
@@ -251,20 +286,14 @@ namespace JunctionMarkings
 
         public void OpenTool()
         {
+            DeselectJunction();
             m_ToolSystem.activeTool = this;
-            if (ActiveEntry == null) Mode = EditMode.PickJunction;
             UiRevision++;
         }
 
         public void CloseTool()
         {
-            m_PendingStartAnchorId = null;
-            m_CorridorStartEdge = Entity.Null;
-            m_CorridorStartAnchorId = null;
-            m_DraggingHandle = 0;
-            m_TrimDragUndoPushed = false;
-            m_TrimClickActive = false;
-            m_TrimFenceActive = false;
+            DeselectJunction();
             if (IsActive)
                 m_ToolSystem.activeTool = m_DefaultToolSystem;
             UiRevision++;
@@ -302,11 +331,14 @@ namespace JunctionMarkings
             SelectedRuleId = "";
             SelectedStrokeCurveIds.Clear();
             AutoSelectedJustDrawn = false;
+            PickExistingMode = false;
             SelectedFillerId = "";
             SelectedSymbolId = "";
             m_PendingStartAnchorId = null;
             m_CorridorStartEdge = Entity.Null;
             m_CorridorStartAnchorId = null;
+            m_CorridorLastEndEdge = Entity.Null;
+            m_FreePolyPts.Clear();
             m_DraggingHandle = 0;
             m_TrimDragUndoPushed = false;
             m_TrimClickActive = false;
@@ -613,11 +645,8 @@ namespace JunctionMarkings
         {
             applyAction.shouldBeEnabled = false;
             secondaryApplyAction.shouldBeEnabled = false;
-            m_PendingStartAnchorId = null;
-            m_DraggingHandle = 0;
-            m_TrimDragUndoPushed = false;
-            m_TrimClickActive = false;
-            m_TrimFenceActive = false;
+            m_HasLastCursor = false;
+            DeselectJunction();
             base.OnStopRunning();
         }
 
@@ -656,10 +685,13 @@ namespace JunctionMarkings
 
             if (!GetRaycastResult(out Entity hitEntity, out RaycastHit hit))
             {
+                m_HasLastCursor = false;
                 // While actively dragging a Bezier handle on an overpass/bridge, project onto junction deck plane so drag never stalls over water/void
                 if (Mode == EditMode.BendHandle && m_DraggingHandle != 0 && ActiveEntry != null &&
                     TryProjectMouseToPlane(ActiveEntry.Workspace.Center.Y, out Vec3 planeCursor))
                 {
+                    m_LastCursorXZ = planeCursor.XZ;
+                    m_HasLastCursor = true;
                     UpdateBendHandle(planeCursor, false, leftHeld, leftReleased, overlay);
                     return inputDeps;
                 }
@@ -672,6 +704,8 @@ namespace JunctionMarkings
             }
 
             var cursor = new Vec3(hit.m_HitPosition.x, hit.m_HitPosition.y, hit.m_HitPosition.z);
+            m_LastCursorXZ = cursor.XZ;
+            m_HasLastCursor = true;
 
             switch (Mode)
             {
@@ -1115,7 +1149,13 @@ namespace JunctionMarkings
             }
 
             if (hovered != null)
-                DrawRingOverlay(overlay, ToSurfaceF3(entry.Surface, hovered.Position, 0.055f), 0.56f, new Color(1f, 0.95f, 0.2f, 1f), 0.09f);
+            {
+                bool tightHover = hovered.Kind == AnchorKind.DoubleLineSub ||
+                    (hovered.Kind == AnchorKind.LaneDivider && HasVisibleDoubleLineSub(ws, hovered.Id));
+                float hovRad = tightHover ? 0.105f : 0.56f;
+                float hovStroke = tightHover ? 0.028f : 0.09f;
+                DrawRingOverlay(overlay, ToSurfaceF3(entry.Surface, hovered.Position, 0.055f), hovRad, new Color(1f, 0.95f, 0.2f, 1f), hovStroke);
+            }
 
             // Continuous multi-segment corridor brush on regular roads & elevated highways!
             // Click start anywhere on a lane or road edge -> sweep mouse across 1..24 road segments -> click end to commit seamlessly!
@@ -1722,7 +1762,7 @@ namespace JunctionMarkings
                 {
                     JunctionAnchor a = ws.Anchors[i];
                     if (a.ArmIndex != armA && a.ArmIndex != armB) continue;
-                    if (a.Kind == AnchorKind.Setback || a.Kind == AnchorKind.Corner) continue;
+                    if (a.Kind == AnchorKind.Setback || a.Kind == AnchorKind.Corner || a.Kind == AnchorKind.DoubleLineSub) continue;
                     if (pass == 0)
                     {
                         if (wantLaneCenter && a.Kind != AnchorKind.LaneCenter) continue;
@@ -1827,6 +1867,7 @@ namespace JunctionMarkings
             {
                 JunctionAnchor a = ws.Anchors[i];
                 if (a.Kind == AnchorKind.Setback && !ShowSetbackAnchors) continue;
+                if (a.Kind == AnchorKind.DoubleLineSub && !IsDoubleLineSubVisible(ws, a)) continue;
                 bool hov = hoveredAnchor == a || (m_DraggingHandle == 6 && m_DragAnchorId == a.Id);
                 if (a.Kind == AnchorKind.FreePoint || a.Kind == AnchorKind.CurvePoint)
                 {
@@ -1837,7 +1878,11 @@ namespace JunctionMarkings
                 }
                 else if (hov)
                 {
-                    DrawRingOverlay(overlay, ToSurfaceF3(entry.Surface, a.Position, 0.06f), 0.52f * zs, new Color(1f, 0.96f, 0.45f, 1f), 0.09f * zs);
+                    bool tightHover = a.Kind == AnchorKind.DoubleLineSub ||
+                        (a.Kind == AnchorKind.LaneDivider && HasVisibleDoubleLineSub(ws, a.Id));
+                    float hr = tightHover ? 0.105f : 0.52f * zs;
+                    float hs = tightHover ? 0.028f : 0.09f * zs;
+                    DrawRingOverlay(overlay, ToSurfaceF3(entry.Surface, a.Position, 0.06f), hr, new Color(1f, 0.96f, 0.45f, 1f), hs);
                 }
             }
 
@@ -2142,6 +2187,7 @@ namespace JunctionMarkings
                                 {
                                     JunctionAnchor other = ws.Anchors[k];
                                     if (other == a || other.Id == m_DragDetachedFromId || (other.Kind == AnchorKind.Setback && !ShowSetbackAnchors)) continue;
+                                    if (other.Kind == AnchorKind.DoubleLineSub && !IsDoubleLineSubVisible(ws, other)) continue;
                                     float d = Vec2.Distance(cursor.XZ, other.Position.XZ);
                                     if (d < bestSnap) { bestSnap = d; destXZ = other.Position.XZ; snappedEdge = true; }
                                 }
@@ -2472,6 +2518,7 @@ namespace JunctionMarkings
             {
                 JunctionAnchor a = ws.Anchors[i];
                 if (a.Kind == AnchorKind.Setback && !ShowSetbackAnchors) continue;
+                if (a.Kind == AnchorKind.DoubleLineSub && !IsDoubleLineSubVisible(ws, a)) continue;
                 float d = Vec2.Distance(xz, a.Position.XZ);
                 if (d < bestD)
                 {
@@ -2932,10 +2979,23 @@ namespace JunctionMarkings
             // 2. Pre-projected, frustum- and distance-culled zoom-adaptive hollow anchor rings
             float maxAnchorDist = ws.Anchors.Count > 80 ? 220f : 650f;
             float3[] anchorPts = entry.CachedAnchorPoints;
+            HashSet<string> revealedDoubleParents = null;
+            for (int i = 0; i < ws.Anchors.Count; i++)
+            {
+                JunctionAnchor a = ws.Anchors[i];
+                if (a.Kind != AnchorKind.DoubleLineSub || string.IsNullOrEmpty(a.ParentAnchorId)) continue;
+                if (IsDoubleLineSubVisible(ws, a, camPos, hasCam))
+                {
+                    if (revealedDoubleParents == null) revealedDoubleParents = new HashSet<string>(StringComparer.Ordinal);
+                    revealedDoubleParents.Add(a.ParentAnchorId);
+                }
+            }
+
             for (int i = 0; i < ws.Anchors.Count; i++)
             {
                 JunctionAnchor a = ws.Anchors[i];
                 if (a.Kind == AnchorKind.Setback && !ShowSetbackAnchors) continue;
+                if (a.Kind == AnchorKind.DoubleLineSub && !IsDoubleLineSubVisible(ws, a, camPos, hasCam)) continue;
                 float3 pt = anchorPts[i];
                 float az = 1f;
                 if (hasCam)
@@ -2954,12 +3014,27 @@ namespace JunctionMarkings
                     : a.Kind == AnchorKind.LaneCenter ? new Color(0.35f, 0.95f, 0.45f, 0.78f)
                     : a.Kind == AnchorKind.Setback ? new Color(0.68f, 0.56f, 0.98f, 0.88f)
                     : a.Kind == AnchorKind.Corner ? new Color(1f, 0.55f, 0.26f, 0.92f)
+                    : a.Kind == AnchorKind.DoubleLineSub ? new Color(1f, 0.90f, 0.18f, 0.96f)
                     : new Color(1f, 0.45f, 0.85f, 0.95f);
                 float baseRad = a.Kind == AnchorKind.LaneCenter ? 0.30f
                     : a.Kind == AnchorKind.Corner ? 0.36f
                     : a.Kind == AnchorKind.Setback ? 0.32f
+                    : a.Kind == AnchorKind.DoubleLineSub ? 0.18f
                     : 0.38f;
-                DrawRingOverlay(overlay, pt, baseRad * az, col, Math.Max(0.014f, 0.062f * az));
+                float radius = baseRad * az;
+                float stroke = Math.Max(0.014f, 0.062f * az);
+                if (a.Kind == AnchorKind.DoubleLineSub)
+                {
+                    radius = Math.Min(0.060f, radius);
+                    stroke = Math.Min(0.022f, Math.Max(0.012f, 0.032f * az));
+                }
+                else if (a.Kind == AnchorKind.LaneDivider && revealedDoubleParents != null && revealedDoubleParents.Contains(a.Id))
+                {
+                    // Shrink parent center divider ring while left/right sub-anchors are revealed so all 3 rings stay crisply separated
+                    radius = Math.Min(0.066f, radius);
+                    stroke = Math.Min(0.024f, Math.Max(0.012f, 0.034f * az));
+                }
+                DrawRingOverlay(overlay, pt, radius, col, stroke);
             }
 
             // Highlight currently selected filler outline in FillFace mode so you instantly see which filler #1/#2/#3 is selected!
@@ -3065,14 +3140,63 @@ namespace JunctionMarkings
 
         private static float3 ToF3(Vec3 p, float yAdd) => new float3(p.X, p.Y + yAdd, p.Z);
 
-        private static JunctionAnchor FindNearestAnchor(JunctionWorkspace ws, Vec2 pt, float maxDist, bool includeSetback = false)
+        private bool IsDoubleLineSubVisible(JunctionWorkspace ws, JunctionAnchor a)
         {
+            Camera cam = Camera.main;
+            return IsDoubleLineSubVisible(ws, a, cam != null ? cam.transform.position : Vector3.zero, cam != null);
+        }
+
+        private bool IsDoubleLineSubVisible(JunctionWorkspace ws, JunctionAnchor a, Vector3 camPos, bool hasCam)
+        {
+            if (a == null || a.Kind != AnchorKind.DoubleLineSub) return false;
+            if (ShowDoubleLineAnchors) return true;
+            if (!string.IsNullOrEmpty(m_PendingStartAnchorId) && (m_PendingStartAnchorId == a.Id || m_PendingStartAnchorId == a.ParentAnchorId))
+                return true;
+            if (!string.IsNullOrEmpty(SelectedCurveId) && ws != null)
+            {
+                MarkingCurve sel = ws.FindCurve(SelectedCurveId);
+                if (sel != null && (sel.StartAnchorId == a.Id || sel.EndAnchorId == a.Id ||
+                    sel.StartAnchorId == a.ParentAnchorId || sel.EndAnchorId == a.ParentAnchorId))
+                    return true;
+            }
+            if (m_HasLastCursor && Vec2.Distance(m_LastCursorXZ, a.Position.XZ) <= 2.4f)
+                return true;
+            if (hasCam)
+            {
+                float dx = a.Position.X - camPos.x, dy = a.Position.Y - camPos.y, dz = a.Position.Z - camPos.z;
+                if (dx * dx + dy * dy + dz * dz <= 32f * 32f)
+                    return true;
+            }
+            return false;
+        }
+
+        private bool HasVisibleDoubleLineSub(JunctionWorkspace ws, string parentAnchorId)
+        {
+            if (ws == null || string.IsNullOrEmpty(parentAnchorId)) return false;
+            Camera cam = Camera.main;
+            Vector3 camPos = cam != null ? cam.transform.position : Vector3.zero;
+            bool hasCam = cam != null;
+            for (int i = 0; i < ws.Anchors.Count; i++)
+            {
+                JunctionAnchor a = ws.Anchors[i];
+                if (a.Kind == AnchorKind.DoubleLineSub && a.ParentAnchorId == parentAnchorId && IsDoubleLineSubVisible(ws, a, camPos, hasCam))
+                    return true;
+            }
+            return false;
+        }
+
+        private JunctionAnchor FindNearestAnchor(JunctionWorkspace ws, Vec2 pt, float maxDist, bool includeSetback = false)
+        {
+            Camera cam = Camera.main;
+            Vector3 camPos = cam != null ? cam.transform.position : Vector3.zero;
+            bool hasCam = cam != null;
             JunctionAnchor best = null;
             float bestD = maxDist;
             for (int i = 0; i < ws.Anchors.Count; i++)
             {
                 JunctionAnchor a = ws.Anchors[i];
                 if (a.Kind == AnchorKind.Setback && !includeSetback) continue;
+                if (a.Kind == AnchorKind.DoubleLineSub && !IsDoubleLineSubVisible(ws, a, camPos, hasCam)) continue;
                 float d = Vec2.Distance(a.Position.XZ, pt);
                 if (d < bestD) { bestD = d; best = a; }
             }

@@ -47,6 +47,8 @@ namespace JunctionMarkings.Geo
         public float DirX, DirZ;
         public string HostCurveId;
         public float HostT;
+        public string ParentAnchorId;
+        public int DoubleLineSide;
     }
 
     public sealed class SavedAnchorOffsetDto
@@ -170,7 +172,8 @@ namespace JunctionMarkings.Geo
                         Id = a.Id, Kind = (int)a.Kind,
                         X = a.Position.X, Y = a.Position.Y, Z = a.Position.Z,
                         DirX = a.InwardDir.X, DirZ = a.InwardDir.Z,
-                        HostCurveId = a.HostCurveId, HostT = a.HostT
+                        HostCurveId = a.HostCurveId, HostT = a.HostT,
+                        ParentAnchorId = a.ParentAnchorId, DoubleLineSide = a.DoubleLineSide
                     });
                 }
             }
@@ -286,7 +289,8 @@ namespace JunctionMarkings.Geo
                     Id = sa.Id, Kind = (AnchorKind)sa.Kind, ArmIndex = -1,
                     Position = new Vec3(sa.X, sa.Y, sa.Z),
                     InwardDir = new Vec2(sa.DirX, sa.DirZ),
-                    HostCurveId = sa.HostCurveId, HostT = sa.HostT
+                    HostCurveId = sa.HostCurveId, HostT = sa.HostT,
+                    ParentAnchorId = sa.ParentAnchorId, DoubleLineSide = (sbyte)sa.DoubleLineSide
                 });
             }
 
@@ -387,5 +391,155 @@ namespace JunctionMarkings.Geo
             ToCurveId = sr.ToCurveId, ToHitIndex = sr.ToHitIndex, ToT = sr.ToT,
             Style = sr.Style != null ? sr.Style.Clone() : new LineStyle()
         };
+    }
+
+    /// <summary>
+    /// Pure deterministic ordering rules for the saved junction/road list in the UI and external save file.
+    /// </summary>
+    public static class JunctionListOrder
+    {
+        /// <summary>
+        /// UI display order: active/selected junction pinned at #1, then remaining entries sorted by
+        /// TouchOrder descending (most recently edited/created first), with Key as deterministic tie-breaker.
+        /// </summary>
+        public static int CompareForDisplay(string keyA, long touchOrderA, string keyB, long touchOrderB, string activeKey)
+        {
+            bool aActive = !string.IsNullOrEmpty(activeKey) && string.Equals(keyA, activeKey, StringComparison.Ordinal);
+            bool bActive = !string.IsNullOrEmpty(activeKey) && string.Equals(keyB, activeKey, StringComparison.Ordinal);
+            if (aActive != bActive) return aActive ? -1 : 1;
+
+            int byTouch = touchOrderB.CompareTo(touchOrderA);
+            if (byTouch != 0) return byTouch;
+
+            return string.CompareOrdinal(keyA ?? "", keyB ?? "");
+        }
+
+        /// <summary>
+        /// Save order: ascending by TouchOrder (oldest first, most recently edited last) so reloading
+        /// the external JSON restores exact recency ordering without changing the save schema.
+        /// </summary>
+        public static int CompareForSave(string keyA, long touchOrderA, string keyB, long touchOrderB)
+        {
+            int byTouch = touchOrderA.CompareTo(touchOrderB);
+            if (byTouch != 0) return byTouch;
+
+            return string.CompareOrdinal(keyA ?? "", keyB ?? "");
+        }
+    }
+
+    public enum SaveOverwriteDecision
+    {
+        WritePrimaryAndLatest = 0,
+        WritePrimaryOnly = 1,
+        WriteRecoveryOnly = 2,
+        SkipPreserveExisting = 3
+    }
+
+    /// <summary>
+    /// Pure save-safety rules preventing silent marking loss when roads change or a save file fails to load.
+    /// </summary>
+    public static class JunctionSaveGuard
+    {
+        public static bool HasAnyMarkings(SavedJunctionDto dto)
+        {
+            if (dto == null) return false;
+            return (dto.Curves != null && dto.Curves.Count > 0) ||
+                   (dto.Fillers != null && dto.Fillers.Count > 0) ||
+                   (dto.Symbols != null && dto.Symbols.Count > 0) ||
+                   dto.HideVanillaLines ||
+                   dto.HideVanillaArrows;
+        }
+
+        public static SaveOverwriteDecision DecideSaveTarget(
+            bool loadPending,
+            bool loadFailed,
+            int mergedJunctionCount,
+            bool primaryHasExistingData,
+            bool latestHasExistingData,
+            bool userModifiedSinceLoad)
+        {
+            if (loadPending)
+                return SaveOverwriteDecision.SkipPreserveExisting;
+
+            if (loadFailed)
+                return mergedJunctionCount > 0
+                    ? SaveOverwriteDecision.WriteRecoveryOnly
+                    : SaveOverwriteDecision.SkipPreserveExisting;
+
+            if (mergedJunctionCount == 0)
+            {
+                if (!userModifiedSinceLoad && (primaryHasExistingData || latestHasExistingData))
+                    return SaveOverwriteDecision.SkipPreserveExisting;
+                if (latestHasExistingData)
+                    return SaveOverwriteDecision.WritePrimaryOnly;
+            }
+
+            return SaveOverwriteDecision.WritePrimaryAndLatest;
+        }
+
+        /// <summary>
+        /// Merges unmatched saved junctions with live junctions without duplicating any live key
+        /// or centroid, keeping live junctions at the end so their recency order stays intact.
+        /// </summary>
+        public static List<SavedJunctionDto> MergeLiveAndUnmatched(
+            IReadOnlyList<SavedJunctionDto> liveJunctions,
+            IReadOnlyList<SavedJunctionDto> unmatchedJunctions)
+        {
+            int cap = (liveJunctions?.Count ?? 0) + (unmatchedJunctions?.Count ?? 0);
+            var merged = new List<SavedJunctionDto>(cap);
+
+            var liveKeys = new HashSet<string>(StringComparer.Ordinal);
+            if (liveJunctions != null)
+            {
+                for (int i = 0; i < liveJunctions.Count; i++)
+                {
+                    if (!string.IsNullOrEmpty(liveJunctions[i]?.Key))
+                        liveKeys.Add(liveJunctions[i].Key);
+                }
+            }
+
+            if (unmatchedJunctions != null)
+            {
+                var seenUnmatchedKeys = new HashSet<string>(StringComparer.Ordinal);
+                for (int i = 0; i < unmatchedJunctions.Count; i++)
+                {
+                    SavedJunctionDto u = unmatchedJunctions[i];
+                    if (!HasAnyMarkings(u)) continue;
+                    if (!string.IsNullOrEmpty(u.Key))
+                    {
+                        if (liveKeys.Contains(u.Key) || !seenUnmatchedKeys.Add(u.Key))
+                            continue;
+                    }
+                    else if (liveJunctions != null)
+                    {
+                        bool dupPos = false;
+                        for (int k = 0; k < liveJunctions.Count; k++)
+                        {
+                            SavedJunctionDto lv = liveJunctions[k];
+                            if (lv == null) continue;
+                            float dx = lv.CenterX - u.CenterX, dz = lv.CenterZ - u.CenterZ;
+                            if (dx * dx + dz * dz < 1.0f && lv.IsRoadSegment == u.IsRoadSegment)
+                            {
+                                dupPos = true;
+                                break;
+                            }
+                        }
+                        if (dupPos) continue;
+                    }
+                    merged.Add(u);
+                }
+            }
+
+            if (liveJunctions != null)
+            {
+                for (int i = 0; i < liveJunctions.Count; i++)
+                {
+                    if (liveJunctions[i] != null)
+                        merged.Add(liveJunctions[i]);
+                }
+            }
+
+            return merged;
+        }
     }
 }

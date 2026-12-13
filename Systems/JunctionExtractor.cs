@@ -695,8 +695,9 @@ namespace JunctionMarkings
                     inward = Vec2.Dot(centerTan, fallbackInward) >= 0f ? centerTan : -centerTan;
             }
 
-            // Collect vanilla SecondaryNetLane seam endpoints AND their exact inward tangents so every line leaves with 0.0° kink!
-            var vanillaSeamPts = new List<(float3 Pos, Vec2 Tan)>();
+            // Collect vanilla SecondaryNetLane seam endpoints, inward tangents, and prefab widths so every line leaves with 0.0° kink
+            // and double-yellow / double-white dividers get exact left & right sub-anchors!
+            var vanillaSeamPts = new List<(float3 Pos, Vec2 Tan, float Width)>();
             if (em.TryGetBuffer(edge, true, out DynamicBuffer<SubLane> subLanes))
             {
                 for (int i = 0; i < subLanes.Length; i++)
@@ -707,8 +708,9 @@ namespace JunctionMarkings
                         continue;
                     if (em.HasComponent<CarLane>(lane) || em.HasComponent<UtilityLane>(lane) || em.HasComponent<TrackLane>(lane))
                         continue;
+                    bool hasLaneData = em.TryGetComponent(pr.m_Prefab, out NetLaneData ld);
                     bool isSecondaryMarking = em.HasComponent<SecondaryLane>(lane) ||
-                        (em.TryGetComponent(pr.m_Prefab, out NetLaneData ld) && (ld.m_Flags & LaneFlags.Secondary) != 0);
+                        (hasLaneData && (ld.m_Flags & LaneFlags.Secondary) != 0);
                     if (isSecondaryMarking)
                     {
                         float3 pa = lc.m_Bezier.a, pd = lc.m_Bezier.d;
@@ -720,7 +722,8 @@ namespace JunctionMarkings
                             Vec2 t2 = ToV3(atStart ? -ltan : ltan).XZ.Normalized();
                             if (t2.LengthSq < 1e-6f) t2 = inward;
                             else if (Vec2.Dot(t2, inward) < 0f) t2 = -t2;
-                            vanillaSeamPts.Add((chosen, t2));
+                            float lw = hasLaneData ? ld.m_Width : 0f;
+                            vanillaSeamPts.Add((chosen, t2, lw));
                         }
                     }
                 }
@@ -776,12 +779,13 @@ namespace JunctionMarkings
             Vec2 seamA2 = new Vec2(seamLeft.x, seamLeft.z);
             Vec2 seamB2 = new Vec2(seamRight.x, seamRight.z);
             Vec2 seamDir2 = seamB2 - seamA2;
-            (Vec3 Pos, Vec2 Tan) SeamPos(float compX, float compY, bool snapVanilla)
+            (Vec3 Pos, Vec2 Tan, float VanillaWidth) SeamPos(float compX, float compY, bool snapVanilla)
             {
                 float frac = CubicBezier.Clamp(0.5f + compX / totalWidth, 0f, 1f);
                 float3 p = math.lerp(seamLeft, seamRight, frac);
                 p.y += compY;
                 Vec2 tan = inward;
+                float vanillaWidth = 0f;
                 if (snapVanilla)
                 {
                     float bestD = 0.45f;
@@ -811,6 +815,7 @@ namespace JunctionMarkings
                                 bestD = d;
                                 bestFrac = CubicBezier.Clamp(u, 0f, 1f);
                                 bestTan = vt;
+                                vanillaWidth = vanillaSeamPts[k].Width;
                             }
                         }
                     }
@@ -820,12 +825,12 @@ namespace JunctionMarkings
                 }
                 Vec3 v = ToV3(p);
                 UpdateMaxRadius(ws.Center, v, ref localMaxRadius);
-                return (v, tan);
+                return (v, tan, vanillaWidth);
             }
 
             // Build anchors across the arm: outer left edge, lane centers, lane dividers, outer right edge
-            var boundaryPts = new List<(float X, float Y, AnchorKind Kind, bool In, bool Out)>();
-            boundaryPts.Add((roadLanes[0].X - roadLanes[0].Width * 0.5f, roadLanes[0].Y, AnchorKind.RoadEdge, roadLanes[0].Incoming, !roadLanes[0].Incoming));
+            var boundaryPts = new List<(float X, float Y, AnchorKind Kind, bool In, bool Out, bool IsOpposite)>();
+            boundaryPts.Add((roadLanes[0].X - roadLanes[0].Width * 0.5f, roadLanes[0].Y, AnchorKind.RoadEdge, roadLanes[0].Incoming, !roadLanes[0].Incoming, false));
 
             for (int i = 0; i < roadLanes.Count; i++)
             {
@@ -833,7 +838,7 @@ namespace JunctionMarkings
                 if (cur.Incoming) arm.IncomingLaneSlots.Add(i);
                 else arm.OutgoingLaneSlots.Add(i);
 
-                boundaryPts.Add((cur.X, cur.Y, AnchorKind.LaneCenter, cur.Incoming, !cur.Incoming));
+                boundaryPts.Add((cur.X, cur.Y, AnchorKind.LaneCenter, cur.Incoming, !cur.Incoming, false));
 
                 if (i + 1 < roadLanes.Count)
                 {
@@ -842,33 +847,41 @@ namespace JunctionMarkings
                     if (gap <= 0.6f)
                     {
                         float midX = (cur.X + cur.Width * 0.5f + nxt.X - nxt.Width * 0.5f) * 0.5f;
-                        boundaryPts.Add((midX, (cur.Y + nxt.Y) * 0.5f, AnchorKind.LaneDivider, cur.Incoming || nxt.Incoming, !cur.Incoming || !nxt.Incoming));
+                        bool isOpposite = cur.Incoming != nxt.Incoming;
+                        boundaryPts.Add((midX, (cur.Y + nxt.Y) * 0.5f, AnchorKind.LaneDivider, cur.Incoming || nxt.Incoming, !cur.Incoming || !nxt.Incoming, isOpposite));
                     }
                     else
                     {
                         // Median separates two carriageways: emit both kerb edges!
-                        boundaryPts.Add((cur.X + cur.Width * 0.5f, cur.Y, AnchorKind.RoadEdge, cur.Incoming, !cur.Incoming));
-                        boundaryPts.Add((nxt.X - nxt.Width * 0.5f, nxt.Y, AnchorKind.RoadEdge, nxt.Incoming, !nxt.Incoming));
+                        boundaryPts.Add((cur.X + cur.Width * 0.5f, cur.Y, AnchorKind.RoadEdge, cur.Incoming, !cur.Incoming, false));
+                        boundaryPts.Add((nxt.X - nxt.Width * 0.5f, nxt.Y, AnchorKind.RoadEdge, nxt.Incoming, !nxt.Incoming, false));
                     }
                 }
             }
 
             var lastLane = roadLanes[roadLanes.Count - 1];
-            boundaryPts.Add((lastLane.X + lastLane.Width * 0.5f, lastLane.Y, AnchorKind.RoadEdge, lastLane.Incoming, !lastLane.Incoming));
+            boundaryPts.Add((lastLane.X + lastLane.Width * 0.5f, lastLane.Y, AnchorKind.RoadEdge, lastLane.Incoming, !lastLane.Incoming, false));
 
             // Order slots consistently from driver's left to right when looking INTO the junction
             if (nodeIsStart) boundaryPts.Reverse();
 
+            float3 seamRightVec3 = nodeIsStart ? (seamLeft - seamRight) : (seamRight - seamLeft);
+            float seamLenXZ = math.length(seamRightVec3.xz);
+            float3 seamRightUnit3 = seamLenXZ > 1e-4f ? seamRightVec3 / seamLenXZ : float3.zero;
+            Vec2 seamRightUnitXZ = new Vec2(seamRightUnit3.x, seamRightUnit3.z);
+
             var emittedX = new List<float>(boundaryPts.Count + 4);
+            var pendingDoubleSubs = new List<JunctionAnchor>(4);
             for (int s = 0; s < boundaryPts.Count; s++)
             {
                 var bp = boundaryPts[s];
                 emittedX.Add(bp.X);
                 bool snap = bp.Kind == AnchorKind.LaneDivider || bp.Kind == AnchorKind.RoadEdge;
                 var sp = SeamPos(bp.X, bp.Y, snap);
+                string anchorId = $"a{armIndex}_{(int)bp.Kind}_{s}";
                 ws.Anchors.Add(new JunctionAnchor
                 {
-                    Id = $"a{armIndex}_{(int)bp.Kind}_{s}",
+                    Id = anchorId,
                     Kind = bp.Kind,
                     ArmIndex = armIndex,
                     LaneSlot = s,
@@ -878,7 +891,55 @@ namespace JunctionMarkings
                     IsIncoming = bp.In,
                     IsOutgoing = bp.Out
                 });
+
+                // Emit left/right double-line sub-anchors for opposite-direction centerlines (double yellow)
+                // or any wide vanilla double-line marking (m_Width >= 0.34m) while keeping center anchor ID untouched!
+                if (bp.Kind == AnchorKind.LaneDivider && seamLenXZ > 0.5f &&
+                    (bp.IsOpposite || (sp.VanillaWidth >= 0.34f && sp.VanillaWidth <= 0.75f)))
+                {
+                    float halfSpan = (sp.VanillaWidth >= 0.34f && sp.VanillaWidth <= 0.75f)
+                        ? CubicBezier.Clamp((sp.VanillaWidth - 0.15f) * 0.5f, 0.13f, 0.26f)
+                        : JunctionWorkspace.DefaultDoubleLineHalfOffset;
+                    // Skew-compensated distance along seam chord so sub-anchor sits BOTH 0.0mm on mouth boundary AND at exact perpendicular halfSpan!
+                    Vec2 perp = sp.Tan.Right();
+                    float cosSkew = Math.Max(0.45f, Math.Abs(Vec2.Dot(seamRightUnitXZ, perp)));
+                    float seamStep = halfSpan / cosSkew;
+                    Vec3 delta = new Vec3(seamRightUnit3.x * seamStep, seamRightUnit3.y * seamStep, seamRightUnit3.z * seamStep);
+                    Vec3 posL = sp.Pos - delta;
+                    Vec3 posR = sp.Pos + delta;
+
+                    pendingDoubleSubs.Add(new JunctionAnchor
+                    {
+                        Id = $"a{armIndex}_dl_{s}_L",
+                        Kind = AnchorKind.DoubleLineSub,
+                        ArmIndex = armIndex,
+                        LaneSlot = 3000 + s * 2,
+                        Position = posL,
+                        DefaultPosition = posL,
+                        InwardDir = sp.Tan,
+                        IsIncoming = bp.In,
+                        IsOutgoing = bp.Out,
+                        ParentAnchorId = anchorId,
+                        DoubleLineSide = -1
+                    });
+                    pendingDoubleSubs.Add(new JunctionAnchor
+                    {
+                        Id = $"a{armIndex}_dl_{s}_R",
+                        Kind = AnchorKind.DoubleLineSub,
+                        ArmIndex = armIndex,
+                        LaneSlot = 3000 + s * 2 + 1,
+                        Position = posR,
+                        DefaultPosition = posR,
+                        InwardDir = sp.Tan,
+                        IsIncoming = bp.In,
+                        IsOutgoing = bp.Out,
+                        ParentAnchorId = anchorId,
+                        DoubleLineSide = 1
+                    });
+                }
             }
+            if (pendingDoubleSubs.Count > 0)
+                ws.Anchors.AddRange(pendingDoubleSubs);
 
             // Helper: reject any parking/shoulder edge that falls strictly INSIDE a vehicle driving lane!
             // (CS2 highways have hidden shoulder/parking lanes whose width slightly overlaps the adjacent driving lane.)
@@ -1069,7 +1130,7 @@ namespace JunctionMarkings
                 for (int k = 0; k < ws.Anchors.Count; k++)
                 {
                     JunctionAnchor a = ws.Anchors[k];
-                    if (a.ArmIndex != armIndex || a.Kind == AnchorKind.Setback || a.Kind == AnchorKind.Corner) continue;
+                    if (a.ArmIndex != armIndex || a.Kind == AnchorKind.Setback || a.Kind == AnchorKind.Corner || a.Kind == AnchorKind.DoubleLineSub) continue;
                     float proj = Vec2.Dot(a.Position.XZ - seamA2, axis);
                     if (proj < minProj) { minProj = proj; firstMain = a; }
                     if (proj > maxProj) { maxProj = proj; lastMain = a; }

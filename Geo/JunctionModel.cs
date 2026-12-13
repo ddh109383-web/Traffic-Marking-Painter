@@ -11,7 +11,8 @@ namespace JunctionMarkings.Geo
         FreePoint = 3,     // User-placed point inside the junction/roundabout
         CurvePoint = 4,    // Point sitting at parameter t along an existing curve
         Setback = 5,       // Anchor set 8m back along approach road (for solid approach stretches / deformed seams)
-        Corner = 6         // True kerb-to-kerb corner between two neighbouring arms (for islands & yellow boxes)
+        Corner = 6,        // True kerb-to-kerb corner between two neighbouring arms (for islands & yellow boxes)
+        DoubleLineSub = 7  // Left/right sub-anchor aligned to each stripe of a double yellow/white center divider
     }
 
     /// <summary>
@@ -31,6 +32,8 @@ namespace JunctionMarkings.Geo
         public bool IsOutgoing;     // True if traffic leaves junction at this anchor
         public string HostCurveId;  // Only for AnchorKind.CurvePoint
         public float HostT;         // Parameter t along HostCurveId
+        public string ParentAnchorId; // For DoubleLineSub (or shifted endpoint): parent center divider anchor ID
+        public sbyte DoubleLineSide;  // -1 = left stripe, +1 = right stripe, 0 = none/center
     }
 
     public enum LineStyleKind
@@ -889,6 +892,193 @@ namespace JunctionMarkings.Geo
             return true;
         }
 
+        public const float DefaultDoubleLineHalfOffset = 0.17f;
+
+        /// <summary>Finds the left (-1) and right (+1) DoubleLineSub children of a center divider anchor, if any.</summary>
+        public bool FindDoubleLineSiblings(string centerAnchorId, out JunctionAnchor subLeft, out JunctionAnchor subRight)
+        {
+            subLeft = null;
+            subRight = null;
+            if (string.IsNullOrEmpty(centerAnchorId)) return false;
+            for (int i = 0; i < Anchors.Count; i++)
+            {
+                JunctionAnchor a = Anchors[i];
+                if (a.Kind != AnchorKind.DoubleLineSub || a.ParentAnchorId != centerAnchorId) continue;
+                if (a.DoubleLineSide < 0) subLeft = a;
+                else if (a.DoubleLineSide > 0) subRight = a;
+            }
+            return subLeft != null && subRight != null;
+        }
+
+        /// <summary>
+        /// Resolves whether an anchor belongs to a double-line divider family (either the center LaneDivider
+        /// or one of its DoubleLineSub left/right children) and reports its current side (-1, 0, +1).
+        /// </summary>
+        public bool ResolveDoubleLineFamily(
+            string anchorId,
+            out JunctionAnchor centerAnchor,
+            out JunctionAnchor subLeft,
+            out JunctionAnchor subRight,
+            out int currentSide)
+        {
+            centerAnchor = null;
+            subLeft = null;
+            subRight = null;
+            currentSide = 0;
+            JunctionAnchor cur = FindAnchor(anchorId);
+            if (cur == null) return false;
+
+            if (cur.Kind == AnchorKind.DoubleLineSub && !string.IsNullOrEmpty(cur.ParentAnchorId))
+            {
+                centerAnchor = FindAnchor(cur.ParentAnchorId);
+                currentSide = cur.DoubleLineSide;
+                return centerAnchor != null && FindDoubleLineSiblings(centerAnchor.Id, out subLeft, out subRight);
+            }
+            if (FindDoubleLineSiblings(cur.Id, out subLeft, out subRight))
+            {
+                centerAnchor = cur;
+                currentSide = 0;
+                return true;
+            }
+            if (cur.Kind == AnchorKind.FreePoint && !string.IsNullOrEmpty(cur.ParentAnchorId))
+            {
+                centerAnchor = FindAnchor(cur.ParentAnchorId);
+                currentSide = cur.DoubleLineSide;
+                if (centerAnchor != null)
+                    FindDoubleLineSiblings(centerAnchor.Id, out subLeft, out subRight);
+                return subLeft != null && subRight != null;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Rebinds one endpoint (Start or End) of a MarkingCurve onto the screen-left (-1), center (0),
+        /// or screen-right (+1) stripe of a double line. Uses native DoubleLineSub anchors when present,
+        /// or creates/cleans a seam-aligned FreePoint offset when used on a generic anchor.
+        /// </summary>
+        public bool AlignCurveEndpointToDoubleLine(
+            string curveId,
+            bool isStart,
+            int side,
+            Vec2 screenRightXZ,
+            Func<string, string> nextId,
+            float fallbackHalfOffset = DefaultDoubleLineHalfOffset)
+        {
+            MarkingCurve curve = FindCurve(curveId);
+            if (curve == null || curve.IsBoundary) return false;
+
+            string curId = isStart ? curve.StartAnchorId : curve.EndAnchorId;
+            JunctionAnchor cur = FindAnchor(curId);
+            if (cur == null) return false;
+
+            JunctionAnchor centerAnchor = cur;
+            if (!string.IsNullOrEmpty(cur.ParentAnchorId))
+            {
+                JunctionAnchor parent = FindAnchor(cur.ParentAnchorId);
+                if (parent != null) centerAnchor = parent;
+            }
+
+            string targetId;
+            if (FindDoubleLineSiblings(centerAnchor.Id, out JunctionAnchor subL, out JunctionAnchor subR))
+            {
+                if (side == 0)
+                {
+                    targetId = centerAnchor.Id;
+                }
+                else
+                {
+                    JunctionAnchor leftChoice = subL;
+                    JunctionAnchor rightChoice = subR;
+                    if (screenRightXZ.LengthSq > 1e-4f)
+                    {
+                        Vec2 sr = screenRightXZ.Normalized();
+                        float dL = Vec2.Dot(subL.Position.XZ - centerAnchor.Position.XZ, sr);
+                        float dR = Vec2.Dot(subR.Position.XZ - centerAnchor.Position.XZ, sr);
+                        if (dL > dR)
+                        {
+                            leftChoice = subR;
+                            rightChoice = subL;
+                        }
+                    }
+                    targetId = side < 0 ? leftChoice.Id : rightChoice.Id;
+                }
+            }
+            else
+            {
+                // Generic fallback for dividers/anchors without pre-extracted DoubleLineSub children
+                if (side == 0)
+                {
+                    targetId = centerAnchor.Id;
+                }
+                else
+                {
+                    Vec2 fwd = centerAnchor.InwardDir.LengthSq > 1e-6f
+                        ? centerAnchor.InwardDir.Normalized()
+                        : (isStart ? curve.Geometry.TangentXZ(0f) : -curve.Geometry.TangentXZ(1f));
+                    Vec2 rightAxis = fwd.LengthSq > 1e-6f ? fwd.Right() : new Vec2(1f, 0f);
+                    if (screenRightXZ.LengthSq > 1e-4f && Vec2.Dot(rightAxis, screenRightXZ) < 0f)
+                        rightAxis = -rightAxis;
+
+                    float shift = (side < 0 ? -1f : 1f) * Math.Max(0.05f, fallbackHalfOffset);
+                    Vec3 pos = new Vec3(
+                        centerAnchor.Position.X + rightAxis.X * shift,
+                        centerAnchor.Position.Y,
+                        centerAnchor.Position.Z + rightAxis.Z * shift);
+
+                    bool curReusable = cur.Kind == AnchorKind.FreePoint && cur.ParentAnchorId == centerAnchor.Id && !IsAnchorShared(cur.Id, curve.Id);
+                    if (curReusable)
+                    {
+                        cur.Position = pos;
+                        cur.DefaultPosition = pos;
+                        cur.InwardDir = centerAnchor.InwardDir;
+                        cur.DoubleLineSide = (sbyte)(side < 0 ? -1 : 1);
+                        targetId = cur.Id;
+                    }
+                    else
+                    {
+                        var fp = new JunctionAnchor
+                        {
+                            Id = nextId("fp"),
+                            Kind = AnchorKind.FreePoint,
+                            ArmIndex = centerAnchor.ArmIndex,
+                            LaneSlot = -1,
+                            Position = pos,
+                            DefaultPosition = pos,
+                            InwardDir = centerAnchor.InwardDir,
+                            IsIncoming = centerAnchor.IsIncoming,
+                            IsOutgoing = centerAnchor.IsOutgoing,
+                            ParentAnchorId = centerAnchor.Id,
+                            DoubleLineSide = (sbyte)(side < 0 ? -1 : 1)
+                        };
+                        Anchors.Add(fp);
+                        targetId = fp.Id;
+                    }
+                }
+            }
+
+            if (isStart) curve.StartAnchorId = targetId;
+            else curve.EndAnchorId = targetId;
+            curve.UseFixedGeometry = false;
+
+            // Clean up orphaned shifted FreePoint if we switched away from it
+            if (cur.Id != targetId && cur.Kind == AnchorKind.FreePoint && !string.IsNullOrEmpty(cur.ParentAnchorId) && !IsAnchorShared(cur.Id, null))
+                Anchors.Remove(cur);
+
+            RebuildCurveGeometries();
+            return true;
+        }
+
+        private bool IsAnchorShared(string anchorId, string ignoreCurveId)
+        {
+            for (int i = 0; i < Curves.Count; i++)
+            {
+                MarkingCurve c = Curves[i];
+                if (c.IsBoundary || (!string.IsNullOrEmpty(ignoreCurveId) && c.Id == ignoreCurveId)) continue;
+                if (c.StartAnchorId == anchorId || c.EndAnchorId == anchorId) return true;
+            }
+            return false;
+        }
+
         /// <summary>Recomputes all non-boundary MarkingCurve geometries from their anchors and handle parameters.</summary>
         public void RebuildCurveGeometries()
         {
@@ -902,7 +1092,7 @@ namespace JunctionMarkings.Geo
                 for (int k = 0; k < Anchors.Count; k++)
                 {
                     JunctionAnchor a = Anchors[k];
-                    if (a.ArmIndex != armIdx || a.Kind == AnchorKind.Setback || a.Kind == AnchorKind.Corner) continue;
+                    if (a.ArmIndex != armIdx || a.Kind == AnchorKind.Setback || a.Kind == AnchorKind.Corner || a.Kind == AnchorKind.DoubleLineSub) continue;
                     if (first == null) first = a;
                     last = a;
                 }

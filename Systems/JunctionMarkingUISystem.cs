@@ -102,6 +102,7 @@ namespace JunctionMarkings
                     if (!render.Entries.TryGetValue(req.Key, out var je) || je?.Workspace == null) return;
                     string clean = (req.Name ?? "").Trim();
                     je.Workspace.CustomName = clean;
+                    render.TouchEntry(je);
                     m_Toast = string.IsNullOrEmpty(clean) ? "已恢复自动路名" : $"已重命名为「{clean}」";
                     PublishNow();
                 }
@@ -142,6 +143,35 @@ namespace JunctionMarkings
                 if (tool == null) return;
                 tool.ShowSetbackAnchors = show;
                 PublishNow();
+            }));
+
+            AddBinding(new TriggerBinding<bool>("JunctionMarkings", "setShowDoubleLineAnchors", show =>
+            {
+                var tool = JunctionMarkingTool.Instance;
+                if (tool == null) return;
+                tool.ShowDoubleLineAnchors = show;
+                m_Toast = show ? "已开启双黄线左右锚点常显" : "双黄线左右锚点已设为拉近/靠近自动显现";
+                PublishNow();
+            }));
+
+            AddBinding(new TriggerBinding<string>("JunctionMarkings", "alignCurveEndpoint", json =>
+            {
+                var tool = JunctionMarkingTool.Instance;
+                if (tool == null) return;
+                try
+                {
+                    var req = JsonConvert.DeserializeObject<AlignEndpointDto>(json);
+                    if (req != null && tool.AlignSelectedCurveEndpoint(req.IsStart, req.Side))
+                    {
+                        m_Toast = req.Side < 0
+                            ? "已将当前标线端点贴齐左侧黄线"
+                            : req.Side > 0
+                                ? "已将当前标线端点贴齐右侧黄线"
+                                : "已将当前标线端点对齐双线中心";
+                    }
+                    PublishNow();
+                }
+                catch { }
             }));
 
             AddBinding(new TriggerBinding<int>("JunctionMarkings", "setPickTargetFilter", filter =>
@@ -721,11 +751,19 @@ namespace JunctionMarkings
             var junctionsList = new List<object>();
             if (render != null)
             {
+                string activeKey = entry?.Key ?? "";
+                var ordered = new List<JunctionRenderSystem.JunctionEntry>(render.Entries.Count);
                 foreach (var kv in render.Entries)
                 {
-                    var je = kv.Value;
-                    var jws = je?.Workspace;
-                    if (jws == null) continue;
+                    if (kv.Value?.Workspace != null)
+                        ordered.Add(kv.Value);
+                }
+                ordered.Sort((a, b) => JunctionListOrder.CompareForDisplay(a.Key, a.TouchOrder, b.Key, b.TouchOrder, activeKey));
+
+                for (int ji = 0; ji < ordered.Count; ji++)
+                {
+                    var je = ordered[ji];
+                    var jws = je.Workspace;
                     var groupedItems = BuildGroupedCurveDtos(jws);
                     var jFillers = new List<object>(jws.Fillers.Count);
                     for (int fi = 0; fi < jws.Fillers.Count; fi++)
@@ -744,7 +782,7 @@ namespace JunctionMarkings
                     string displayName = !string.IsNullOrEmpty(customName) ? customName : autoName;
                     junctionsList.Add(new
                     {
-                        Key = kv.Key,
+                        Key = je.Key,
                         DisplayName = displayName,
                         AutoName = autoName,
                         CustomName = customName,
@@ -775,6 +813,22 @@ namespace JunctionMarkings
             string activeAutoName = entry != null ? ResolveAutoRoadLabel(entry) : "";
             string activeCustomName = ws?.CustomName ?? "";
             string activeDisplayName = !string.IsNullOrEmpty(activeCustomName) ? activeCustomName : activeAutoName;
+
+            bool selStartHasDL = false, selEndHasDL = false;
+            bool selStartOff = false, selEndOff = false;
+            if (ws != null && !string.IsNullOrEmpty(tool?.SelectedCurveId))
+            {
+                MarkingCurve selCurve = ws.FindCurve(tool.SelectedCurveId);
+                if (selCurve != null && !selCurve.IsBoundary)
+                {
+                    selStartHasDL = ws.ResolveDoubleLineFamily(selCurve.StartAnchorId, out _, out _, out _, out int sSide);
+                    selEndHasDL = ws.ResolveDoubleLineFamily(selCurve.EndAnchorId, out _, out _, out _, out int eSide);
+                    JunctionAnchor sa = ws.FindAnchor(selCurve.StartAnchorId);
+                    JunctionAnchor ea = ws.FindAnchor(selCurve.EndAnchorId);
+                    selStartOff = sSide != 0 || (sa != null && sa.DoubleLineSide != 0);
+                    selEndOff = eSide != 0 || (ea != null && ea.DoubleLineSide != 0);
+                }
+            }
 
             var payload = new
             {
@@ -820,6 +874,11 @@ namespace JunctionMarkings
                 BendLockTangent = tool?.BendLockTangent ?? false,
                 BendDetachEndpoint = tool?.BendDetachEndpoint ?? true,
                 ShowSetbackAnchors = tool?.ShowSetbackAnchors ?? false,
+                ShowDoubleLineAnchors = tool?.ShowDoubleLineAnchors ?? false,
+                SelCurveStartHasDL = selStartHasDL,
+                SelCurveEndHasDL = selEndHasDL,
+                SelCurveStartOff = selStartOff,
+                SelCurveEndOff = selEndOff,
                 CalibratedAnchorCount = ws?.AnchorOffsets.Count ?? 0,
                 SelectedFillerId = tool?.SelectedFillerId ?? "",
                 LineStyle = tool?.ActiveLineStyle,
@@ -898,6 +957,12 @@ namespace JunctionMarkings
         {
             public string Key = "";
             public string Name = "";
+        }
+
+        private sealed class AlignEndpointDto
+        {
+            public bool IsStart = false;
+            public int Side = 0;
         }
 
         private string ResolveAutoRoadLabel(JunctionRenderSystem.JunctionEntry entry)

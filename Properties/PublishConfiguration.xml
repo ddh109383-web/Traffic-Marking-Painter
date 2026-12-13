@@ -27,11 +27,15 @@ A standalone, **100% cosmetic** road, junction, and roundabout marking studio fo
   <Screenshot Value="Assets/Cover/TrafficMarkingPainter_Showcase.jpg" />
   <Tag Value="Code Mod" />
   <ForumLink Value="https://forum.paradoxplaza.com/forum/threads/traffic-marking-painter-support-bug-reports-feedback.1955202/" />
-  <ModVersion Value="0.2.3" />
+  <ModVersion Value="0.2.4" />
   <GameVersion Value="1.*" />
-  <ChangeLog>- Hotfix: Restored 3D draped mesh rendering as the active renderer after discovering CS2's `BH/Decals/DefaultDecalShader` requires CS2's internal Virtual Texturing (`DefaultPVTStack`) pipeline and renders blank with standard Unity `DecalProjector`.
-- Confirmed the v0.2.1+ 3D bridge-fitting upgrade (cross-diagonal upper-envelope quad sampling, 12m CarLane height-pins, and 1.0m gore triangulation) completely fixes sinking on large curved elevated bridge Y-fork gores while keeping flat city streets flush at 8mm.
-- 热修：由于 CS2 原生 `BH/Decals/DefaultDecalShader` 依赖游戏内部虚拟纹理管线（`DefaultPVTStack`），普通 Unity `DecalProjector` 无法直接出图，现已立即恢复经过实测验证的 3D 贴地网格渲染并移除该实验开关。
-- 实测确认 v0.2.1 起加入的曲面高架几何贴合增强（非共面四角交叉对角线上包络、12m 车道高度钉与 1.0m 细密三角剖分）已彻底修复跨海大桥大型 Y 型分叉导流区中心塌陷，同时普通平路仍保持 8mm 贴地。</ChangeLog>
+  <ChangeLog>- Double-Line Alignment (Dual Sub-Anchors + 1-Click Endpoint Align): Opposite-direction double-yellow dividers now generate precision left/right gold sub-anchors on the mouth seam (auto-revealing when zoomed in or hovering near the center divider, plus an always-show toggle), while existing lines can be aligned with 1-click screen-relative Left / Center / Right buttons without breaking gore island auto-closing.
+- Cleaner Overview &amp; Saved List UX: Reopening the tool now resets cleanly to unselected mode; once an area is selected, Overview focuses on the current area by default with a View All toggle that pins the active area to #1 and sorts the rest newest-edited first (persisted across reloads).
+- Bulletproof External Save Protection: Unmatched junctions after road edits are now preserved intact instead of silently dropped, failed or pending loads lock write-protection so original saves and latest.json are never overwritten with empty data, and saves use atomic writes with rolling .bak backups.
+- Faster Large-City Loading &amp; Cleanup: Skipped redundant empty mesh builds during load, added a 6ms/frame rebuild budget for smooth 80+ junction loading, removed unused experimental decal files, and updated all 12 built-in languages.
+- 双黄线精准分叉对齐（双子锚点 + 一键贴线）：对向双黄线自动在左右黄线中心生成金色子锚点（默认拉近镜头或鼠标靠近中线自动显现，并支持面板常显开关）；已画标线支持按当前屏幕视角一键「← 贴左线 / 居中 / 贴右线 →」，且导流岛依然自动闭合重算。
+- 总览页与保存列表体验优化：每次重新打开面板自动清空上次选中方便直接点选新路口；选中路口后总览默认只展示当前区域，点「查看全部」展开全城列表时当前项自动置顶、其余按最近编辑倒序排列（读档保持顺序）。
+- 外置存档防丢线加固：因改路暂时对不上号的路口会原样保留不再静默丢失；读档失败或尚未完成时锁定写保护，绝不用空内容覆盖原档或 latest.json，并启用原子写入与 .bak 滚动备份。
+- 大城读档性能与代码清理：读档批量恢复跳过空工作区重建并按 6ms 帧预算平滑分帧建网，清理了废弃的实验贴花代码，同步补齐全部 12 种语言译文。</ChangeLog>
   <ExternalLink Type="github" Url="https://github.com/ddh109383-web/Traffic-Marking-Painter" />
 </Publish>

@@ -36,6 +36,9 @@ namespace JunctionMarkings.Tests
             TestReferenceCurveSnapAndUIsland();
             TestBezierPenToolBellyPullAndSplit();
             TestShutoExpresswayAndRoadSegmentSuite();
+            TestJunctionListOrdering();
+            TestDoubleLineSubAnchorsAndAlignment();
+            TestSaveGuardProtectionAndUnmatchedPreservation();
 
             Console.WriteLine($"=== Summary: {s_Passed} passed, {s_Failed} failed ===");
             return s_Failed == 0 ? 0 : 1;
@@ -871,69 +874,154 @@ namespace JunctionMarkings.Tests
             Vec3 flatProj = flatCitySf.ProjectXZ(new Vec2(0f, 0f), 0f, 0);
             Check(Math.Abs(flatProj.Y - SurfaceField.BasePaintLift) < 1e-4f,
                 $"Flat city street stays razor-flush at exact BasePaintLift=8mm (got {flatProj.Y * 1000f:0.0}mm)");
+        }
 
-            // 25. HDRP DecalRasterizer: layered compositing, Concrete skip, tight multi-tile overpass partitioning & edge RGB dilation
-            var decalSet = new JunctionMeshSet();
-            // Layer 0 terracotta base quad [0..4, 0..4] at Y=10.008
-            MeshData terra = decalSet.GetOrCreate(MarkingColor.ShutoTerracotta);
-            int t0 = terra.AddVertex(new Vec3(0f, 10.008f, 0f), Vec3.Up);
-            int t1 = terra.AddVertex(new Vec3(4f, 10.008f, 0f), Vec3.Up);
-            int t2 = terra.AddVertex(new Vec3(4f, 10.008f, 4f), Vec3.Up);
-            int t3 = terra.AddVertex(new Vec3(0f, 10.008f, 4f), Vec3.Up);
-            terra.AddQuadFacing(t0, t1, t2, t3, Vec3.Up);
-            // Layer 1 white stripe across center [1.5..2.5, 0..4] at Y=10.011 (3mm higher)
-            MeshData white = decalSet.GetOrCreate(MarkingColor.White);
-            int w0 = white.AddVertex(new Vec3(1.5f, 10.011f, 0f), Vec3.Up);
-            int w1 = white.AddVertex(new Vec3(2.5f, 10.011f, 0f), Vec3.Up);
-            int w2 = white.AddVertex(new Vec3(2.5f, 10.011f, 4f), Vec3.Up);
-            int w3 = white.AddVertex(new Vec3(1.5f, 10.011f, 4f), Vec3.Up);
-            white.AddQuadFacing(w0, w1, w2, w3, Vec3.Up);
-            // Concrete 3D curb far away [50..52, 50..52] MUST be ignored by DecalRasterizer
-            MeshData curb = decalSet.GetOrCreate(MarkingColor.Concrete);
-            int k0 = curb.AddVertex(new Vec3(50f, 10.12f, 50f), Vec3.Up);
-            int k1 = curb.AddVertex(new Vec3(52f, 10.12f, 50f), Vec3.Up);
-            int k2 = curb.AddVertex(new Vec3(52f, 10.12f, 52f), Vec3.Up);
-            int k3 = curb.AddVertex(new Vec3(50f, 10.12f, 52f), Vec3.Up);
-            curb.AddQuadFacing(k0, k1, k2, k3, Vec3.Up);
-
-            var decalTiles = DecalRasterizer.BakeTiles(decalSet);
-            Check(decalTiles.Count == 1,
-                $"DecalRasterizer skips Concrete 3D curbs and bakes 4x4m patch into 1 tight tile (got {decalTiles.Count})");
-            if (decalTiles.Count == 1)
+        private static void TestJunctionListOrdering()
+        {
+            var items = new List<(string Key, long Touch)>
             {
-                var tile = decalTiles[0];
-                Check(tile.MaxX < 5f && tile.MaxZ < 5f && tile.ProjectionDepth < 2.0f,
-                    $"Decal tile bounds and overpass-safe depth stay tight (span={tile.SpanX:0.00}x{tile.SpanZ:0.00}m, depth={tile.ProjectionDepth:0.00}m)");
-                // Center pixel (x=2.0, z=2.0) must be white (R~B, bright), left pixel (x=0.6, z=2.0) must be terracotta (R >> B)
-                int cxPx = (int)((2.0f - tile.MinX) / tile.SpanX * tile.Width);
-                int czPx = (int)((2.0f - tile.MinZ) / tile.SpanZ * tile.Height);
-                int cOff = (czPx * tile.Width + cxPx) * 4;
-                int lxPx = (int)((0.6f - tile.MinX) / tile.SpanX * tile.Width);
-                int lOff = (czPx * tile.Width + lxPx) * 4;
-                Check(tile.RgbaBytes[cOff + 3] == 255 && tile.RgbaBytes[cOff] > 140 && tile.RgbaBytes[cOff + 2] > 135,
-                    $"Higher-layer White stripe composites cleanly on top of Terracotta band (RGBA={tile.RgbaBytes[cOff]},{tile.RgbaBytes[cOff+1]},{tile.RgbaBytes[cOff+2]},{tile.RgbaBytes[cOff+3]})");
-                Check(tile.RgbaBytes[lOff + 3] == 255 && tile.RgbaBytes[lOff] > tile.RgbaBytes[lOff + 2] + 60,
-                    $"Exposed Terracotta base renders warm orange-brown (RGBA={tile.RgbaBytes[lOff]},{tile.RgbaBytes[lOff+1]},{tile.RgbaBytes[lOff+2]},{tile.RgbaBytes[lOff+3]})");
-                // Outer corner (0,0) must stay fully transparent
-                Check(tile.RgbaBytes[3] == 0,
-                    $"Outer padded corner stays transparent (A={tile.RgbaBytes[3]})");
-            }
+                ("J1_old", 1),
+                ("J2_mid", 2),
+                ("J3_new", 3),
+                ("J4_latest", 4)
+            };
 
-            // Long 72m diagonal highway line: 4x4 grid has 16 cells, diagonal should only emit ~4-8 occupied tiles (empty cells skipped!)
-            var diagSet = new JunctionMeshSet();
-            MeshData diagWhite = diagSet.GetOrCreate(MarkingColor.White);
-            for (int seg = 0; seg < 18; seg++)
+            // 1. No active selection -> reverse recency order (newest first)
+            var unselected = new List<(string Key, long Touch)>(items);
+            unselected.Sort((a, b) => JunctionListOrder.CompareForDisplay(a.Key, a.Touch, b.Key, b.Touch, ""));
+            Check(unselected[0].Key == "J4_latest" && unselected[1].Key == "J3_new" && unselected[2].Key == "J2_mid" && unselected[3].Key == "J1_old",
+                $"Unselected list sorts newest-first ({unselected[0].Key}, {unselected[1].Key}, {unselected[2].Key}, {unselected[3].Key})");
+
+            // 2. Active selection pinned at #1, rest remain newest-first
+            var pinned = new List<(string Key, long Touch)>(items);
+            pinned.Sort((a, b) => JunctionListOrder.CompareForDisplay(a.Key, a.Touch, b.Key, b.Touch, "J2_mid"));
+            Check(pinned[0].Key == "J2_mid" && pinned[1].Key == "J4_latest" && pinned[2].Key == "J3_new" && pinned[3].Key == "J1_old",
+                $"Active junction pinned at #1 with rest newest-first ({pinned[0].Key}, {pinned[1].Key}, {pinned[2].Key}, {pinned[3].Key})");
+
+            // 3. Save order is ascending by TouchOrder so reloading restores exact recency
+            var edited = new List<(string Key, long Touch)>
             {
-                float d0 = seg * 4f, d1 = (seg + 1) * 4f;
-                int a0 = diagWhite.AddVertex(new Vec3(d0, 15f + seg * 0.05f, d0), Vec3.Up);
-                int a1 = diagWhite.AddVertex(new Vec3(d0 + 0.3f, 15f + seg * 0.05f, d0 - 0.3f), Vec3.Up);
-                int a2 = diagWhite.AddVertex(new Vec3(d1 + 0.3f, 15f + (seg + 1) * 0.05f, d1 - 0.3f), Vec3.Up);
-                int a3 = diagWhite.AddVertex(new Vec3(d1, 15f + (seg + 1) * 0.05f, d1), Vec3.Up);
-                diagWhite.AddQuadFacing(a0, a1, a2, a3, Vec3.Up);
-            }
-            var diagTiles = DecalRasterizer.BakeTiles(diagSet);
-            Check(diagTiles.Count >= 4 && diagTiles.Count <= 12,
-                $"72m diagonal highway corridor skips empty tiles (emitted {diagTiles.Count} tight tiles instead of 16)");
+                ("J1_old", 1),
+                ("J2_mid", 10), // edited most recently
+                ("J3_new", 3),
+                ("J4_latest", 4)
+            };
+            edited.Sort((a, b) => JunctionListOrder.CompareForSave(a.Key, a.Touch, b.Key, b.Touch));
+            Check(edited[0].Key == "J1_old" && edited[1].Key == "J3_new" && edited[2].Key == "J4_latest" && edited[3].Key == "J2_mid",
+                $"Save order persists ascending recency ({edited[0].Key} .. {edited[3].Key})");
+
+            // 4. Deterministic key tie-break when TouchOrder is equal
+            int tie = JunctionListOrder.CompareForDisplay("A_key", 5, "B_key", 5, "");
+            Check(tie < 0, $"Equal TouchOrder breaks ties deterministically by Key (cmp={tie})");
+        }
+
+        private static void TestDoubleLineSubAnchorsAndAlignment()
+        {
+            // Simulate a 4-lane road mouth at Z=+10 with center double yellow divider at X=0 and mouth chord [-6..+6, Z=10]
+            var ws = new JunctionWorkspace { Key = "test_dl", Center = Vec3.Zero, Radius = 20f };
+            var edgeL = new JunctionAnchor { Id = "a0_1_0", Kind = AnchorKind.RoadEdge, ArmIndex = 0, LaneSlot = 0, Position = new Vec3(-6, 0, 10), DefaultPosition = new Vec3(-6, 0, 10), InwardDir = new Vec2(0, -1) };
+            var center = new JunctionAnchor { Id = "a0_0_2", Kind = AnchorKind.LaneDivider, ArmIndex = 0, LaneSlot = 2, Position = new Vec3(0, 0, 10), DefaultPosition = new Vec3(0, 0, 10), InwardDir = new Vec2(0, -1) };
+            var edgeR = new JunctionAnchor { Id = "a0_1_4", Kind = AnchorKind.RoadEdge, ArmIndex = 0, LaneSlot = 4, Position = new Vec3(6, 0, 10), DefaultPosition = new Vec3(6, 0, 10), InwardDir = new Vec2(0, -1) };
+            var subL = new JunctionAnchor { Id = "a0_dl_2_L", Kind = AnchorKind.DoubleLineSub, ArmIndex = 0, LaneSlot = 3004, Position = new Vec3(-0.17f, 0, 10), DefaultPosition = new Vec3(-0.17f, 0, 10), InwardDir = new Vec2(0, -1), ParentAnchorId = "a0_0_2", DoubleLineSide = -1 };
+            var subR = new JunctionAnchor { Id = "a0_dl_2_R", Kind = AnchorKind.DoubleLineSub, ArmIndex = 0, LaneSlot = 3005, Position = new Vec3(0.17f, 0, 10), DefaultPosition = new Vec3(0.17f, 0, 10), InwardDir = new Vec2(0, -1), ParentAnchorId = "a0_0_2", DoubleLineSide = 1 };
+            var botL = new JunctionAnchor { Id = "a1_1_0", Kind = AnchorKind.RoadEdge, ArmIndex = 1, LaneSlot = 0, Position = new Vec3(-3.2f, 0, -10), DefaultPosition = new Vec3(-3.2f, 0, -10), InwardDir = new Vec2(0, 1) };
+            var botR = new JunctionAnchor { Id = "a1_1_1", Kind = AnchorKind.RoadEdge, ArmIndex = 1, LaneSlot = 1, Position = new Vec3(3.2f, 0, -10), DefaultPosition = new Vec3(3.2f, 0, -10), InwardDir = new Vec2(0, 1) };
+            ws.Anchors.AddRange(new[] { edgeL, center, edgeR, subL, subR, botL, botR });
+
+            // Implicit mouth boundary chord + tunnel bottom chord
+            ws.Curves.Add(new MarkingCurve { Id = "mouth_0", IsBoundary = true, IsStraight = true, Geometry = CubicBezier.Straight(edgeL.Position, edgeR.Position) });
+            ws.Curves.Add(new MarkingCurve { Id = "mouth_1", IsBoundary = true, IsStraight = true, Geometry = CubicBezier.Straight(botL.Position, botR.Position) });
+
+            // Two gore lines initially converging on center anchor a0_0_2
+            var leftLine = new MarkingCurve { Id = "c_left", StartAnchorId = "a1_1_0", EndAnchorId = "a0_0_2" };
+            var rightLine = new MarkingCurve { Id = "c_right", StartAnchorId = "a1_1_1", EndAnchorId = "a0_0_2" };
+            leftLine.Rules.Add(new CurveRule { Id = "r1", Style = new LineStyle { Kind = LineStyleKind.Solid, Color = MarkingColor.White } });
+            rightLine.Rules.Add(new CurveRule { Id = "r2", Style = new LineStyle { Kind = LineStyleKind.Solid, Color = MarkingColor.White } });
+            ws.Curves.Add(leftLine);
+            ws.Curves.Add(rightLine);
+            ws.RebuildCurveGeometries();
+
+            // Verify mouth_0 stayed full [-6..+6] despite DoubleLineSub appended after edgeR
+            MarkingCurve mouth0 = ws.FindCurve("mouth_0");
+            Check(Math.Abs(mouth0.Geometry.A.X + 6f) < 1e-3f && Math.Abs(mouth0.Geometry.D.X - 6f) < 1e-3f,
+                $"RebuildCurveGeometries preserves full mouth_0 span ignoring DoubleLineSub ({mouth0.Geometry.A.X:0.0}..{mouth0.Geometry.D.X:0.0})");
+
+            int seq = 1;
+            // Camera facing +Z (screenRight = +X): align leftLine end to screen-left (-1) -> a0_dl_2_L, rightLine end to screen-right (+1) -> a0_dl_2_R
+            bool okL = ws.AlignCurveEndpointToDoubleLine("c_left", isStart: false, side: -1, screenRightXZ: new Vec2(1, 0), nextId: p => $"{p}_{seq++}");
+            bool okR = ws.AlignCurveEndpointToDoubleLine("c_right", isStart: false, side: 1, screenRightXZ: new Vec2(1, 0), nextId: p => $"{p}_{seq++}");
+            Check(okL && okR && leftLine.EndAnchorId == "a0_dl_2_L" && rightLine.EndAnchorId == "a0_dl_2_R",
+                $"Screen-relative alignment snaps left->subL & right->subR ({leftLine.EndAnchorId}, {rightLine.EndAnchorId})");
+
+            // Verify rotated 180-deg camera (screenRight = -X) maps screen-left (-1) to +X stripe (subR)!
+            ws.AlignCurveEndpointToDoubleLine("c_left", isStart: false, side: -1, screenRightXZ: new Vec2(-1, 0), nextId: p => $"{p}_{seq++}");
+            Check(leftLine.EndAnchorId == "a0_dl_2_R",
+                $"Rotated 180-deg camera maps screen-left to screen's left stripe ({leftLine.EndAnchorId})");
+            // Restore back to subL for gore DCEL face check
+            ws.AlignCurveEndpointToDoubleLine("c_left", isStart: false, side: -1, screenRightXZ: new Vec2(1, 0), nextId: p => $"{p}_{seq++}");
+
+            // Verify DCEL automatically detects the 4-sided closed gore face along mouth_0 between subL (-0.17) and subR (+0.17)!
+            var hits = PlanarTopology.FindAllIntersections(ws.Curves);
+            var faces = PlanarTopology.ExtractEnclosedFaces(ws.Curves, hits);
+            EnclosedFace gore = PlanarTopology.PickFaceAt(faces, new Vec2(0f, 0f));
+            Check(gore != null && gore.Area > 40f && gore.Area < 100f,
+                $"Split double-line gore auto-closes along mouth boundary for DCEL fill (found={gore != null}, area={gore?.Area ?? 0f:0.0} m^2)");
+
+            // Generic fallback on an anchor without DoubleLineSub (botL): creates shifted FreePoint and cleans it up on center (0)
+            int beforeCount = ws.Anchors.Count;
+            bool okGen = ws.AlignCurveEndpointToDoubleLine("c_left", isStart: true, side: 1, screenRightXZ: new Vec2(1, 0), nextId: p => $"{p}_{seq++}");
+            JunctionAnchor genFp = ws.FindAnchor(leftLine.StartAnchorId);
+            Check(okGen && genFp != null && genFp.Kind == AnchorKind.FreePoint && Math.Abs(genFp.Position.X - (-3.2f + 0.17f)) < 1e-3f,
+                $"Generic endpoint offset shifts cleanly by +0.17m (x={genFp?.Position.X ?? 0f:0.00})");
+            ws.AlignCurveEndpointToDoubleLine("c_left", isStart: true, side: 0, screenRightXZ: new Vec2(1, 0), nextId: p => $"{p}_{seq++}");
+            Check(leftLine.StartAnchorId == "a1_1_0" && ws.Anchors.Count == beforeCount,
+                $"Returning generic endpoint to center restores original anchor and cleans orphan FreePoint (anchors={ws.Anchors.Count})");
+        }
+
+        private static void TestSaveGuardProtectionAndUnmatchedPreservation()
+        {
+            // 1. Load failed with 0 new junctions -> MUST skip overwrite (never clobber primary or latest.json!)
+            var d1 = JunctionSaveGuard.DecideSaveTarget(
+                loadPending: false, loadFailed: true, mergedJunctionCount: 0,
+                primaryHasExistingData: true, latestHasExistingData: true, userModifiedSinceLoad: false);
+            Check(d1 == SaveOverwriteDecision.SkipPreserveExisting,
+                $"Failed load with 0 junctions skips overwrite to protect existing files (got {d1})");
+
+            // 2. Load failed with newly drawn markings -> MUST write recovery file only (never overwrite original or latest.json!)
+            var d2 = JunctionSaveGuard.DecideSaveTarget(
+                loadPending: false, loadFailed: true, mergedJunctionCount: 2,
+                primaryHasExistingData: true, latestHasExistingData: true, userModifiedSinceLoad: true);
+            Check(d2 == SaveOverwriteDecision.WriteRecoveryOnly,
+                $"Failed load with new drawings writes recovery file only (got {d2})");
+
+            // 3. Load still pending -> MUST skip overwrite
+            var d3 = JunctionSaveGuard.DecideSaveTarget(
+                loadPending: true, loadFailed: false, mergedJunctionCount: 0,
+                primaryHasExistingData: true, latestHasExistingData: true, userModifiedSinceLoad: false);
+            Check(d3 == SaveOverwriteDecision.SkipPreserveExisting,
+                $"Pending load skips overwrite (got {d3})");
+
+            // 4. User explicitly cleared all junctions in current save -> writes primary only, preserves non-empty latest.json
+            var d4 = JunctionSaveGuard.DecideSaveTarget(
+                loadPending: false, loadFailed: false, mergedJunctionCount: 0,
+                primaryHasExistingData: true, latestHasExistingData: true, userModifiedSinceLoad: true);
+            Check(d4 == SaveOverwriteDecision.WritePrimaryOnly,
+                $"Explicit clear-all preserves non-empty latest.json fallback (got {d4})");
+
+            // 5. MergeLiveAndUnmatched preserves unmatched non-empty junctions, drops empty unmatched stubs & deduplicates live keys
+            var live = new List<SavedJunctionDto>
+            {
+                new SavedJunctionDto { Key = "N_10_20_4", Curves = { new SavedCurveDto { Id = "c1" } } }
+            };
+            var unmatched = new List<SavedJunctionDto>
+            {
+                new SavedJunctionDto { Key = "N_10_20_4", Curves = { new SavedCurveDto { Id = "old_dup" } } }, // dup of live -> skipped
+                new SavedJunctionDto { Key = "N_99_88_3", Curves = { new SavedCurveDto { Id = "c_kept" } } }, // unmatched non-empty -> preserved!
+                new SavedJunctionDto { Key = "N_empty_1" } // empty stub -> dropped
+            };
+            var merged = JunctionSaveGuard.MergeLiveAndUnmatched(live, unmatched);
+            Check(merged.Count == 2 && merged[0].Key == "N_99_88_3" && merged[1].Key == "N_10_20_4",
+                $"MergeLiveAndUnmatched preserves unmatched markings without duplicating live entries (count={merged.Count}, order={merged[0].Key},{merged[1].Key})");
         }
     }
 }

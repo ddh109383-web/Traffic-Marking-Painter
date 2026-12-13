@@ -403,8 +403,10 @@ const STYLES = `
 .jm-range-knob{position:absolute;top:2rem;width:18rem;height:18rem;margin-left:-9rem;border-radius:50%;background:#7a5fd6;border:2rem solid #fdfcff}
 .jm-slider-ticks{display:flex;justify-content:space-between;font-size:10rem;color:#8a80ad;margin-top:3rem;padding:0 34rem}
 
-.jm-listhead{display:flex;align-items:baseline;justify-content:space-between;margin:11rem 0 4rem;font-size:12rem;font-weight:600;color:#6c6290}
+.jm-listhead{display:flex;align-items:center;justify-content:space-between;margin:11rem 0 4rem;font-size:12rem;font-weight:600;color:#6c6290}
 .jm-listhead small{font-weight:400;font-size:11rem}
+.jm-scope-btn{padding:2rem 9rem;border:1rem solid #c9bdf0;border-radius:999rem;background:#ece5fc;color:#4b33b0;font-size:11rem;font-weight:600;white-space:nowrap;cursor:pointer}
+.jm-scope-btn:hover{background:#e2d8fa;border-color:#7a5fd6}
 .jm-rulecard{display:flex;align-items:center;margin-top:5rem;padding:6rem 8rem 6rem 11rem;border:1rem solid #f6dbe3;border-radius:12rem;background:#fdeef2;cursor:pointer}
 .jm-rulecard:hover{background:#fbe4eb;border-color:#e9b9c8}
 .jm-rulecard[data-sel="1"]{border-color:#7a5fd6;background:#ece5fc}
@@ -535,6 +537,8 @@ const STYLES = `
 .jm-theme-vanilla .jm-slider-ticks{color:#647891}
 
 .jm-theme-vanilla .jm-listhead{color:#7d91a8}
+.jm-theme-vanilla .jm-scope-btn{background:#0e2a38;border-color:#1d5d73;color:#22d3ee}
+.jm-theme-vanilla .jm-scope-btn:hover{background:#13384a;border-color:#22d3ee}
 .jm-theme-vanilla .jm-rulecard{background:#131b26;border-color:#1e2b3c;border-top-color:#2b3d54}
 .jm-theme-vanilla .jm-rulecard:hover{background:#192434;border-color:#2b3d54}
 .jm-theme-vanilla .jm-rulecard[data-sel="1"]{border-color:#22d3ee;background:#0e2a38}
@@ -1003,6 +1007,8 @@ function StudioPanel() {
   const [position, setPosition] = useState(null);
   const [dock, setDock] = useState(() => ({ top: 68, bottom: (window.innerHeight || 1080) - 118 }));
   const panelRef = useRef(null);
+  const mainRef = useRef(null);
+  const listHeadRef = useRef(null);
   const dragRef = useRef(null);
 
   let st = {};
@@ -1010,7 +1016,15 @@ function StudioPanel() {
   const active = !!st.Active;
 
   useEffect(() => {
-    if (!active) { setPosition(null); setStorageOpen(false); return; }
+    if (!active) {
+      setPosition(null);
+      setStorageOpen(false);
+      setShowAllRegions(false);
+      setExpandedKeys({});
+      setRenameKey('');
+      setRenameDraft('');
+      return;
+    }
     const measure = () => setDock(prev => {
       const next = measureDock();
       return next.top === prev.top && next.bottom === prev.bottom ? prev : next;
@@ -1019,6 +1033,11 @@ function StudioPanel() {
     const timer = setInterval(measure, 1200);
     return () => clearInterval(timer);
   }, [active]);
+
+  const activeKey = st.JunctionKey || '';
+  useEffect(() => {
+    setExpandedKeys({});
+  }, [activeKey]);
 
   useEffect(() => {
     const endDrag = () => { dragRef.current = null; };
@@ -1202,13 +1221,25 @@ function StudioPanel() {
     ];
   };
 
-  const renderGroupedAccordion = (onlyCurrent = false) => {
-    if (onlyCurrent && st.HasJunction) {
+  const scrollToListHead = () => {
+    try {
+      const m = mainRef.current;
+      const lh = listHeadRef.current;
+      if (m && lh && m.scrollTop > lh.offsetTop)
+        m.scrollTop = Math.max(0, lh.offsetTop - 8);
+    } catch {}
+  };
+
+  const renderGroupedAccordion = (onlyCurrent = false, wrapCurrentCard = false) => {
+    if (onlyCurrent && st.HasJunction && !wrapCurrentCard) {
       return h('div', { key: 'curlist' }, renderRegionChildRows(st.JunctionKey, curves, fillers, symbols, true));
     }
-    const visible = junctions.filter(j =>
+    const visibleAll = junctions.filter(j =>
       j.Key === st.JunctionKey || (j.Items && j.Items.length > 0) || (j.FillerCount || 0) > 0 || (j.SymbolCount || 0) > 0
     );
+    const visible = (onlyCurrent && st.HasJunction)
+      ? visibleAll.filter(j => j.Key === st.JunctionKey)
+      : visibleAll;
     if (visible.length === 0)
       return h('p', { key: 'emp', className: 'jm-empty' }, '还没有配置标线的区域。直接在地图上单击任意路口、环岛或路段即可开始。');
     return h('div', { key: 'jlist' },
@@ -1229,8 +1260,9 @@ function StudioPanel() {
             onClick: () => {
               if (isCurrent) toggleGroupExpand(j.Key);
               else {
-                setExpandedKeys(prev => ({ ...prev, [j.Key]: true }));
+                setExpandedKeys({ [j.Key]: true });
                 trigger('JunctionMarkings', 'selectJunction', j.Key);
+                scrollToListHead();
               }
             }
           },
@@ -1257,15 +1289,56 @@ function StudioPanel() {
     );
   };
 
+  const alignEndpoint = (isStart, side) => trigger('JunctionMarkings', 'alignCurveEndpoint', JSON.stringify({ IsStart: !!isStart, Side: side }));
+  const renderDoubleLineAlignBar = () => {
+    const hasSel = !!(st.SelectedCurveId && curves.some(c => c.Id === st.SelectedCurveId && !c.IsBoundary));
+    if (!hasSel) return null;
+    const sDL = !!st.SelCurveStartHasDL;
+    const eDL = !!st.SelCurveEndHasDL;
+    const sOff = !!st.SelCurveStartOff;
+    const eOff = !!st.SelCurveEndOff;
+    if (sDL !== eDL) {
+      const isStart = sDL;
+      const isOff = isStart ? sOff : eOff;
+      return h('div', { key: 'dlalign', className: 'jm-targetbar', 'data-live': isOff ? '1' : '0' },
+        h('span', null, '双黄线端对齐'),
+        h('div', { style: { display: 'flex', alignItems: 'center', flexShrink: 0 } },
+          h('button', { type: 'button', onClick: () => alignEndpoint(isStart, -1) }, '← 贴左线'),
+          h('button', { type: 'button', 'aria-pressed': !isOff, onClick: () => alignEndpoint(isStart, 0) }, '居中'),
+          h('button', { type: 'button', onClick: () => alignEndpoint(isStart, 1) }, '贴右线 →')
+        )
+      );
+    }
+    return h('div', { key: 'dlalign' },
+      h('div', { className: 'jm-targetbar', 'data-live': sOff ? '1' : '0' },
+        h('span', null, '起点双线对齐'),
+        h('div', { style: { display: 'flex', alignItems: 'center', flexShrink: 0 } },
+          h('button', { type: 'button', onClick: () => alignEndpoint(true, -1) }, '← 贴左'),
+          h('button', { type: 'button', 'aria-pressed': !sOff, onClick: () => alignEndpoint(true, 0) }, '居中'),
+          h('button', { type: 'button', onClick: () => alignEndpoint(true, 1) }, '贴右 →')
+        )
+      ),
+      h('div', { className: 'jm-targetbar', 'data-live': eOff ? '1' : '0' },
+        h('span', null, '终点双线对齐'),
+        h('div', { style: { display: 'flex', alignItems: 'center', flexShrink: 0 } },
+          h('button', { type: 'button', onClick: () => alignEndpoint(false, -1) }, '← 贴左'),
+          h('button', { type: 'button', 'aria-pressed': !eOff, onClick: () => alignEndpoint(false, 0) }, '居中'),
+          h('button', { type: 'button', onClick: () => alignEndpoint(false, 1) }, '贴右 →')
+        )
+      )
+    );
+  };
+
   const renderScopedListHeader = () => {
     const nonEmptyCount = junctions.filter(j =>
       j.Key === st.JunctionKey || (j.Items && j.Items.length > 0) || (j.FillerCount || 0) > 0 || (j.SymbolCount || 0) > 0
     ).length;
-    return h('div', { key: 'lh', className: 'jm-listhead' },
-      h('span', null, showAllRegions ? `全部区域折叠列表 (${nonEmptyCount} 处)` : `当前区域标线 (${curves.length} 项)`),
+    const curTotal = curves.length + fillers.length + symbols.length;
+    return h('div', { key: 'lh', ref: listHeadRef, className: 'jm-listhead' },
+      h('span', null, showAllRegions ? `全部区域折叠列表 (${nonEmptyCount} 处)` : `当前区域标线 (${curTotal} 项)`),
       h('button', {
         type: 'button',
-        style: { background: 'transparent', border: 'none', color: 'var(--jm-accent)', fontSize: '11rem', cursor: 'pointer', padding: '0 2rem' },
+        className: 'jm-scope-btn',
         onClick: () => setShowAllRegions(v => !v)
       }, showAllRegions ? '只看当前路口' : `查看全部 (${nonEmptyCount})`)
     );
@@ -1362,8 +1435,10 @@ function StudioPanel() {
         h('button', { type: 'button', style: { display: 'inline-flex', alignItems: 'center', gap: '4rem' }, onClick: () => startRename('hero:' + st.JunctionKey, st.CustomName || st.DisplayName || '') }, EDIT_ICON, '改名'),
         h('button', { type: 'button', className: 'jm-danger', onClick: () => trigger('JunctionMarkings', 'clearActiveJunction') }, '清空当前区域')
       ),
-      h('div', { key: 'lh', className: 'jm-listhead' }, h('span', null, '按路口 / 路段折叠保存列表'), h('small', null, '点展开看标线 · 点子项直达编辑')),
-      renderGroupedAccordion(),
+      st.HasJunction
+        ? renderScopedListHeader()
+        : h('div', { key: 'lh', ref: listHeadRef, className: 'jm-listhead' }, h('span', null, '按路口 / 路段折叠保存列表'), h('small', null, '点展开看标线 · 点子项直达编辑')),
+      renderGroupedAccordion(st.HasJunction && !showAllRegions, true),
       foldSection
     ];
   } else if (tab === 3 && st.TrimEraseMode !== false) {
@@ -1538,6 +1613,7 @@ function StudioPanel() {
           )
         );
       })(),
+      !isSeg && renderDoubleLineAlignBar(),
       !isSeg && st.IsRoadSegment && (st.LanePathCount || 0) > 0 && isShutoFull && h('button', {
         key: 'paintall', type: 'button', className: 'jm-bigaction',
         onClick: () => trigger('JunctionMarkings', 'paintAllLanes')
@@ -1693,6 +1769,15 @@ function StudioPanel() {
           onToggle: () => trigger('JunctionMarkings', 'setShowSetbackAnchors', !st.ShowSetbackAnchors)
         })
       ),
+      !isSeg && h('div', { key: 'dlcap', className: 'jm-caprow' },
+        h(CapsuleToggle, {
+          on: !!st.ShowDoubleLineAnchors,
+          title: '常显双黄线左右锚点',
+          sub: st.ShowDoubleLineAnchors ? '已常显金色左右子锚点 · 可直接点选对齐双黄线' : '默认拉近镜头或鼠标靠近中线时自动显现',
+          icon: svgIcon(18, h('path', { d: 'M9 4v16M15 4v16' }), h('circle', { cx: 9, cy: 12, r: 2.2, fill: 'currentColor' }), h('circle', { cx: 15, cy: 12, r: 2.2, fill: 'currentColor' })),
+          onToggle: () => trigger('JunctionMarkings', 'setShowDoubleLineAnchors', !st.ShowDoubleLineAnchors)
+        })
+      ),
       renderScopedListHeader(),
       renderGroupedAccordion(!showAllRegions),
       foldSection
@@ -1736,6 +1821,7 @@ function StudioPanel() {
           onToggle: () => trigger('JunctionMarkings', 'setBendDetachEndpoint', st.BendDetachEndpoint === false)
         })
       ),
+      renderDoubleLineAlignBar(),
       h('button', {
         key: 'split', type: 'button', className: 'jm-bigaction',
         disabled: !hasSelCurve,
@@ -2085,7 +2171,7 @@ function StudioPanel() {
             }, RAIL_ICONS.storage)
           )
         ),
-        h('div', { className: 'jm-main', style: { borderTopLeftRadius: isFirst ? '0rem' : '12rem', borderBottomLeftRadius: isLast ? '0rem' : '12rem' } },
+        h('div', { ref: mainRef, className: 'jm-main', style: { borderTopLeftRadius: isFirst ? '0rem' : '12rem', borderBottomLeftRadius: isLast ? '0rem' : '12rem' } },
           st.Toast && h('div', { className: 'jm-toast' }, st.Toast),
           ...bodyNodes
         )

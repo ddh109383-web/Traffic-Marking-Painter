@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using Colossal.Serialization.Entities;
 using Game;
 using Game.SceneFlow;
@@ -48,12 +49,16 @@ namespace JunctionMarkings
             // Undo / Redo snapshots (JSON of SavedJunctionDto)
             public readonly List<string> UndoStack = new List<string>();
             public readonly List<string> RedoStack = new List<string>();
+
+            // Monotonic recency counter (higher = more recently created/edited)
+            public long TouchOrder;
         }
 
         internal static JunctionRenderSystem Instance { get; private set; }
 
         private readonly Dictionary<string, JunctionEntry> m_Entries = new Dictionary<string, JunctionEntry>();
         private GameObject m_Root;
+        private long m_TouchSeq;
         public int Revision { get; private set; }
 
         internal IReadOnlyDictionary<string, JunctionEntry> Entries => m_Entries;
@@ -84,6 +89,7 @@ namespace JunctionMarkings
             foreach (JunctionEntry entry in m_Entries.Values)
                 DestroyEntryVisuals(entry);
             m_Entries.Clear();
+            m_TouchSeq = 0;
             if (m_Root != null)
             {
                 UnityEngine.Object.Destroy(m_Root);
@@ -92,7 +98,7 @@ namespace JunctionMarkings
             Revision++;
         }
 
-        internal JunctionEntry GetOrCreateForNodes(IReadOnlyList<Entity> nodes)
+        internal JunctionEntry GetOrCreateForNodes(IReadOnlyList<Entity> nodes, bool buildImmediately = true)
         {
             if (nodes == null || nodes.Count == 0) return null;
 
@@ -121,16 +127,18 @@ namespace JunctionMarkings
                 Key = ws.Key,
                 Workspace = ws,
                 Surface = surface,
-                Dirty = true
+                Dirty = true,
+                TouchOrder = ++m_TouchSeq
             };
             entry.Nodes.AddRange(nodes);
             m_Entries[ws.Key] = entry;
-            RebuildEntryNow(entry);
+            if (buildImmediately)
+                RebuildEntryNow(entry);
             Revision++;
             return entry;
         }
 
-        internal JunctionEntry GetOrCreateForEdges(IReadOnlyList<Entity> edges)
+        internal JunctionEntry GetOrCreateForEdges(IReadOnlyList<Entity> edges, bool buildImmediately = true)
         {
             if (edges == null || edges.Count == 0) return null;
 
@@ -158,11 +166,13 @@ namespace JunctionMarkings
                 Key = ws.Key,
                 Workspace = ws,
                 Surface = surface,
-                Dirty = true
+                Dirty = true,
+                TouchOrder = ++m_TouchSeq
             };
             entry.Edges.AddRange(edges);
             m_Entries[ws.Key] = entry;
-            RebuildEntryNow(entry);
+            if (buildImmediately)
+                RebuildEntryNow(entry);
             Revision++;
             return entry;
         }
@@ -176,12 +186,19 @@ namespace JunctionMarkings
             Revision++;
         }
 
+        internal void TouchEntry(JunctionEntry entry)
+        {
+            if (entry == null) return;
+            entry.TouchOrder = ++m_TouchSeq;
+        }
+
         internal void MarkDirty(string key)
         {
             if (string.IsNullOrEmpty(key) || !m_Entries.TryGetValue(key, out JunctionEntry entry))
                 return;
             entry.Dirty = true;
             entry.OverlayCacheDirty = true;
+            entry.TouchOrder = ++m_TouchSeq;
             Revision++;
         }
 
@@ -200,6 +217,7 @@ namespace JunctionMarkings
             entry.Dirty = true;
             entry.OverlayCacheDirty = true;
             entry.CachedAutoLabel = null;
+            entry.TouchOrder = ++m_TouchSeq;
             Revision++;
         }
 
@@ -247,6 +265,7 @@ namespace JunctionMarkings
             entry.Dirty = true;
             entry.OverlayCacheDirty = true;
             entry.CachedAutoLabel = null;
+            entry.TouchOrder = ++m_TouchSeq;
             Revision++;
             return true;
         }
@@ -263,13 +282,17 @@ namespace JunctionMarkings
             if (m_Root != null && !m_Root.activeSelf)
                 m_Root.SetActive(true);
 
-            // Rebuild any dirty junctions (capped at 4 per frame to keep main thread snappy)
+            // Rebuild any dirty junctions within a tight 6ms per-frame budget (min 1, max 4) so large 80+ junction cities stream in without hitching
             int built = 0;
+            long startTick = Stopwatch.GetTimestamp();
+            double maxTicks = Stopwatch.Frequency * 0.006;
             foreach (JunctionEntry entry in m_Entries.Values)
             {
                 if (!entry.Dirty) continue;
                 RebuildEntryNow(entry);
-                if (++built >= 4) break;
+                built++;
+                if (built >= 4 || (Stopwatch.GetTimestamp() - startTick) >= maxTicks)
+                    break;
             }
         }
 

@@ -32,6 +32,10 @@ namespace JunctionMarkings
         private string m_CityId = "";
         private string m_SaveId = "";
         private int m_LoadDelayFrames = -1;
+        private bool m_LoadPending;
+        private bool m_LoadFailed;
+        private int m_LoadedRenderRevision;
+        private readonly List<SavedJunctionDto> m_UnmatchedSaved = new List<SavedJunctionDto>();
         private List<Entity> m_StrippedLanes;
         private EntityQuery m_AllRoadNodes;
         private EntityQuery m_AllRoadEdges;
@@ -67,15 +71,29 @@ namespace JunctionMarkings
             base.OnDestroy();
         }
 
+        protected override void OnGamePreload(Purpose purpose, GameMode mode)
+        {
+            base.OnGamePreload(purpose, mode);
+            m_LoadDelayFrames = -1;
+            m_LoadPending = false;
+            m_LoadFailed = false;
+            m_UnmatchedSaved.Clear();
+        }
+
         protected override void OnGameLoadingComplete(Purpose purpose, GameMode mode)
         {
             base.OnGameLoadingComplete(purpose, mode);
             m_CityId = "";
             m_SaveId = "";
             m_LoadDelayFrames = -1;
+            m_LoadPending = false;
+            m_LoadFailed = false;
+            m_LoadedRenderRevision = JunctionRenderSystem.Instance?.Revision ?? 0;
+            m_UnmatchedSaved.Clear();
             if (mode != GameMode.Game || purpose != Purpose.LoadGame)
                 return;
             ReadCurrentSaveIds();
+            m_LoadPending = true;
             m_LoadDelayFrames = 8; // Wait a few frames for CS2 ConnectedEdge & geometries to settle
         }
 
@@ -135,30 +153,68 @@ namespace JunctionMarkings
                 string cityFolder = string.IsNullOrEmpty(m_CityId) ? "default_city" : Sanitize(m_CityId);
                 string fileName = (string.IsNullOrEmpty(m_SaveId) ? "latest" : Sanitize(m_SaveId)) + ".json";
                 string dir = Path.Combine(SavesRoot, cityFolder);
-                Directory.CreateDirectory(dir);
                 string path = Path.Combine(dir, fileName);
+                string latestPath = Path.Combine(dir, "latest.json");
 
+                var orderedEntries = new List<JunctionRenderSystem.JunctionEntry>(render.Entries.Count);
+                foreach (var entry in render.Entries.Values)
+                {
+                    if (entry?.Workspace != null)
+                        orderedEntries.Add(entry);
+                }
+                orderedEntries.Sort((a, b) => JunctionListOrder.CompareForSave(a.Key, a.TouchOrder, b.Key, b.TouchOrder));
+
+                var liveDtos = new List<SavedJunctionDto>(orderedEntries.Count);
+                for (int i = 0; i < orderedEntries.Count; i++)
+                    liveDtos.Add(JunctionStoreCodec.Export(orderedEntries[i].Workspace));
+
+                List<SavedJunctionDto> merged = JunctionSaveGuard.MergeLiveAndUnmatched(liveDtos, m_UnmatchedSaved);
+                bool primaryHasData = FileHasSavedJunctions(path);
+                bool latestHasData = FileHasSavedJunctions(latestPath);
+                bool userModified = render.Revision != m_LoadedRenderRevision;
+
+                SaveOverwriteDecision decision = JunctionSaveGuard.DecideSaveTarget(
+                    m_LoadPending, m_LoadFailed, merged.Count, primaryHasData, latestHasData, userModified);
+
+                if (decision == SaveOverwriteDecision.SkipPreserveExisting)
+                {
+                    LastStatus = m_LoadFailed
+                        ? "读档失败已开启写保护：保留原外置存档未被覆盖"
+                        : "已跳过空写覆盖，原外置存档保持完好";
+                    Mod.Log.Warn($"ExternalSaveSystem: skipped overwrite (pending={m_LoadPending}, failed={m_LoadFailed}, count={merged.Count}) to protect existing save files.");
+                    return;
+                }
+
+                Directory.CreateDirectory(dir);
                 var bundle = new SaveBundleDto
                 {
                     FormatVersion = 1,
                     CityId = m_CityId,
                     SaveId = m_SaveId,
-                    SavedUtcTicks = DateTime.UtcNow.Ticks
+                    SavedUtcTicks = DateTime.UtcNow.Ticks,
+                    Junctions = merged
                 };
-                foreach (var entry in render.Entries.Values)
+                string json = JsonConvert.SerializeObject(bundle, Formatting.Indented);
+
+                if (decision == SaveOverwriteDecision.WriteRecoveryOnly)
                 {
-                    if (entry.Workspace != null)
-                        bundle.Junctions.Add(JunctionStoreCodec.Export(entry.Workspace));
+                    string recName = (string.IsNullOrEmpty(m_SaveId) ? "latest" : Sanitize(m_SaveId)) + ".recovery.json";
+                    string recPath = Path.Combine(dir, recName);
+                    WriteFileAtomicWithBackup(recPath, json);
+                    LastStatus = $"原档受写保护，已将新画的 {merged.Count} 处写入恢复文件";
+                    Mod.Log.Warn($"ExternalSaveSystem: load had failed earlier; wrote {merged.Count} junction(s) to recovery file {recPath} without overwriting original save or latest.json.");
+                    return;
                 }
 
-                string json = JsonConvert.SerializeObject(bundle, Formatting.Indented);
-                File.WriteAllText(path, json);
-                // Also update latest.json as city fallback
-                if (fileName != "latest.json")
-                    File.WriteAllText(Path.Combine(dir, "latest.json"), json);
+                WriteFileAtomicWithBackup(path, json);
+                if (decision == SaveOverwriteDecision.WritePrimaryAndLatest && fileName != "latest.json")
+                    WriteFileAtomicWithBackup(latestPath, json);
 
-                LastStatus = $"已外置保存 {bundle.Junctions.Count} 个路口标线";
-                Mod.Log.Info($"ExternalSaveSystem: saved {bundle.Junctions.Count} junction(s) to {path}");
+                int preserved = merged.Count - liveDtos.Count;
+                LastStatus = preserved > 0
+                    ? $"已外置保存 {liveDtos.Count} 处标线（另保留 {preserved} 处未匹配原数据）"
+                    : $"已外置保存 {bundle.Junctions.Count} 个路口标线";
+                Mod.Log.Info($"ExternalSaveSystem: saved {bundle.Junctions.Count} junction(s) (live={liveDtos.Count}, preservedUnmatched={preserved}) to {path}");
             }
             catch (Exception ex)
             {
@@ -198,19 +254,67 @@ namespace JunctionMarkings
 
         private void LoadForCurrentCity()
         {
-            string cityFolder = string.IsNullOrEmpty(m_CityId) ? "default_city" : Sanitize(m_CityId);
-            string dir = Path.Combine(SavesRoot, cityFolder);
-            if (!Directory.Exists(dir)) return;
-
-            string targetPath = !string.IsNullOrEmpty(m_SaveId) ? Path.Combine(dir, Sanitize(m_SaveId) + ".json") : null;
-            if (string.IsNullOrEmpty(targetPath) || !File.Exists(targetPath))
-                targetPath = Path.Combine(dir, "latest.json");
-            if (!File.Exists(targetPath)) return;
-
+            m_UnmatchedSaved.Clear();
+            m_LoadFailed = false;
             try
             {
-                var bundle = JsonConvert.DeserializeObject<SaveBundleDto>(File.ReadAllText(targetPath));
-                if (bundle == null || bundle.Junctions == null || bundle.Junctions.Count == 0) return;
+                string cityFolder = string.IsNullOrEmpty(m_CityId) ? "default_city" : Sanitize(m_CityId);
+                string dir = Path.Combine(SavesRoot, cityFolder);
+                if (!Directory.Exists(dir)) return;
+
+                var candidates = new List<string>(4);
+                void AddCandidate(string p)
+                {
+                    if (!string.IsNullOrEmpty(p) && File.Exists(p) && !candidates.Contains(p))
+                        candidates.Add(p);
+                }
+                if (!string.IsNullOrEmpty(m_SaveId))
+                {
+                    string primary = Path.Combine(dir, Sanitize(m_SaveId) + ".json");
+                    AddCandidate(primary);
+                    AddCandidate(primary + ".bak");
+                }
+                string latest = Path.Combine(dir, "latest.json");
+                AddCandidate(latest);
+                AddCandidate(latest + ".bak");
+
+                if (candidates.Count == 0) return;
+
+                SaveBundleDto bundle = null;
+                string loadedPath = null;
+                Exception lastReadEx = null;
+                for (int c = 0; c < candidates.Count; c++)
+                {
+                    try
+                    {
+                        var parsed = JsonConvert.DeserializeObject<SaveBundleDto>(File.ReadAllText(candidates[c]));
+                        if (parsed != null && parsed.Junctions != null)
+                        {
+                            bundle = parsed;
+                            loadedPath = candidates[c];
+                            break;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        lastReadEx = ex;
+                        Mod.Log.Warn($"ExternalSaveSystem: failed reading '{candidates[c]}': {ex.Message}");
+                    }
+                }
+
+                if (bundle == null)
+                {
+                    m_LoadFailed = true;
+                    LastStatus = "读取外置存档失败（已锁定写保护，不会覆盖原文件）";
+                    Mod.Log.Error($"ExternalSaveSystem: all {candidates.Count} save candidate(s) failed to load; write-protection enabled. Last error: {lastReadEx}");
+                    return;
+                }
+
+                if (bundle.Junctions.Count == 0)
+                {
+                    m_LoadedRenderRevision = JunctionRenderSystem.Instance?.Revision ?? 0;
+                    return;
+                }
 
                 // Collect live road nodes and road edges once for fast matching
                 var liveNodes = new List<(Entity Node, Vec3 Pos)>();
@@ -240,6 +344,7 @@ namespace JunctionMarkings
                 int restored = 0;
                 foreach (SavedJunctionDto saved in bundle.Junctions)
                 {
+                    if (saved == null) continue;
                     var savedCenter = new Vec3(saved.CenterX, saved.CenterY, saved.CenterZ);
 
                     if (saved.IsRoadSegment)
@@ -281,13 +386,19 @@ namespace JunctionMarkings
                             if (bestEdge != Entity.Null) matchedEdges.Add(bestEdge);
                         }
 
-                        if (matchedEdges.Count == 0) continue;
-                        var edgeEntry = JunctionRenderSystem.Instance?.GetOrCreateForEdges(matchedEdges);
+                        var edgeEntry = matchedEdges.Count > 0
+                            ? JunctionRenderSystem.Instance?.GetOrCreateForEdges(matchedEdges, buildImmediately: false)
+                            : null;
                         if (edgeEntry != null)
                         {
                             JunctionStoreCodec.ApplyToWorkspace(saved, edgeEntry.Workspace);
                             JunctionRenderSystem.Instance.MarkDirty(edgeEntry.Key);
                             restored++;
+                        }
+                        else if (JunctionSaveGuard.HasAnyMarkings(saved))
+                        {
+                            m_UnmatchedSaved.Add(saved);
+                            Mod.Log.Warn($"ExternalSaveSystem: preserved unmatched road segment '{saved.Key}' ({saved.CustomName}) at ({saved.CenterX:0.0}, {saved.CenterZ:0.0})");
                         }
                         continue;
                     }
@@ -305,28 +416,79 @@ namespace JunctionMarkings
                         }
                     }
 
-                    if (bestNode == Entity.Null) continue;
-                    List<Entity> nodes = saved.IsMultiNodeCluster
-                        ? JunctionExtractor.DetectRoundaboutCluster(EntityManager, bestNode)
-                        : new List<Entity> { bestNode };
+                    JunctionRenderSystem.JunctionEntry entry = null;
+                    if (bestNode != Entity.Null)
+                    {
+                        List<Entity> nodes = saved.IsMultiNodeCluster
+                            ? JunctionExtractor.DetectRoundaboutCluster(EntityManager, bestNode)
+                            : new List<Entity> { bestNode };
+                        entry = JunctionRenderSystem.Instance?.GetOrCreateForNodes(nodes, buildImmediately: false);
+                    }
 
-                    var entry = JunctionRenderSystem.Instance?.GetOrCreateForNodes(nodes);
                     if (entry != null)
                     {
                         JunctionStoreCodec.ApplyToWorkspace(saved, entry.Workspace);
                         JunctionRenderSystem.Instance.MarkDirty(entry.Key);
                         restored++;
                     }
+                    else if (JunctionSaveGuard.HasAnyMarkings(saved))
+                    {
+                        m_UnmatchedSaved.Add(saved);
+                        Mod.Log.Warn($"ExternalSaveSystem: preserved unmatched junction '{saved.Key}' ({saved.CustomName}) at ({saved.CenterX:0.0}, {saved.CenterZ:0.0})");
+                    }
                 }
 
-                LastStatus = $"已恢复 {restored}/{bundle.Junctions.Count} 个路口标线";
-                Mod.Log.Info($"ExternalSaveSystem: restored {restored}/{bundle.Junctions.Count} junction(s) from {targetPath}");
+                m_LoadedRenderRevision = JunctionRenderSystem.Instance?.Revision ?? 0;
+                LastStatus = m_UnmatchedSaved.Count > 0
+                    ? $"已恢复 {restored}/{bundle.Junctions.Count} 处标线（{m_UnmatchedSaved.Count} 处未匹配已原样保留）"
+                    : $"已恢复 {restored}/{bundle.Junctions.Count} 个路口标线";
+                Mod.Log.Info($"ExternalSaveSystem: restored {restored}/{bundle.Junctions.Count} junction(s) (preservedUnmatched={m_UnmatchedSaved.Count}) from {loadedPath}");
             }
             catch (Exception ex)
             {
-                LastStatus = "读取外置存档失败: " + ex.Message;
-                Mod.Log.Error("ExternalSaveSystem: load failed: " + ex);
+                m_LoadFailed = true;
+                LastStatus = "读取外置存档失败（已锁定写保护，不会覆盖原文件）";
+                Mod.Log.Error("ExternalSaveSystem: load failed (write-protection enabled): " + ex);
             }
+            finally
+            {
+                m_LoadPending = false;
+            }
+        }
+
+        private static bool FileHasSavedJunctions(string path)
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return false;
+            try
+            {
+                var info = new FileInfo(path);
+                if (info.Length < 40) return false;
+                var parsed = JsonConvert.DeserializeObject<SaveBundleDto>(File.ReadAllText(path));
+                return parsed?.Junctions != null && parsed.Junctions.Count > 0;
+            }
+            catch
+            {
+                // If an existing file cannot even be parsed, treat it as precious data so we never overwrite it blindly!
+                return true;
+            }
+        }
+
+        private static void WriteFileAtomicWithBackup(string targetPath, string content)
+        {
+            string tmpPath = targetPath + ".tmp";
+            File.WriteAllText(tmpPath, content);
+            if (File.Exists(targetPath))
+            {
+                try
+                {
+                    var existing = new FileInfo(targetPath);
+                    if (existing.Length > 0)
+                        File.Copy(targetPath, targetPath + ".bak", overwrite: true);
+                }
+                catch { }
+            }
+            File.Copy(tmpPath, targetPath, overwrite: true);
+            try { File.Delete(tmpPath); } catch { }
         }
 
         private static string Sanitize(string raw)
