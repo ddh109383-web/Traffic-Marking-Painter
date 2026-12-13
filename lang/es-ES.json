@@ -587,9 +587,7 @@
   "交通标线画家 v0.3.0 更新公告": "Traffic Marking Painter v0.3.0 — Novedades",
   "交通标线画家 · v0.3.0": "Traffic Marking Painter · v0.3.0",
   "关闭": "Cerrar",
-  "感谢订阅「交通标线画家」！零 Harmony、零外部资产依赖、零原版存档污染。本次 v0.3.0 带来了全新 IMT 风格紧凑界面与跨区联合画线：": "¡Gracias por suscribirte a Traffic Marking Painter! Sin Harmony, sin dependencias de assets y sin contaminar partidas. v0.3.0 incluye una interfaz compacta estilo IMT y selección híbrida cruce + carretera:",
   "界面重构": "Nueva UI",
-  "IMT 风格 4 工作台 + 列表悬停高亮：": "Estudio IMT de 4 pestañas + resaltado al señalar: ",
   "面板大幅瘦身，本路口标线/填充/字标置顶带色点显示，鼠标移到哪行地图上就实时金光高亮哪条，画线、手动调整与剪切原地一键切换。": "Panel más estrecho con listas con puntos de color arriba. Señala cualquier fila para iluminarla en dorado en la carretera y cambia entre Dibujar, Ajuste manual y Cortar sin saltar de pestaña.",
   "跨区联合": "Zona híbrida",
   "路口 + 相邻路段 Shift 联合选区：": "Selección híbrida Cruce + Carretera (Shift): ",
@@ -737,5 +735,7 @@
   "画线或微调参数后自动记录，点选即可一键复用": "Se guarda automáticamente al dibujar o ajustar — clic para reutilizar",
   "已套用最近使用的标线参数": "Parámetros recientes aplicados",
   "已清空最近使用记录": "Historial reciente borrado",
-  "距{0}": "sep.{0}"
+  "距{0}": "sep.{0}",
+  "感谢订阅「交通标线画家」！零 Harmony、零外部资产依赖、零原版存档污染。本次 v0.3.0 带来了全新简约风格紧凑界面与跨区联合画线：": "¡Gracias por suscribirte a Traffic Marking Painter! Sin Harmony, sin dependencias de assets y sin contaminar partidas. v0.3.0 incluye una interfaz minimalista compacta y selección híbrida cruce + carretera:",
+  "简约风格 4 工作台 + 列表悬停高亮：": "Estudio minimalista de 4 pestañas + resaltado al señalar: "
 }

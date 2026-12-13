@@ -850,13 +850,13 @@ function WelcomeModal({ onDismiss }) {
         h('button', { type: 'button', className: 'jm-hdr-btn', title: '关闭', onClick: onDismiss }, '×')
       ),
       h('div', { className: 'jm-modal-thanks' },
-        '感谢订阅「交通标线画家」！零 Harmony、零外部资产依赖、零原版存档污染。本次 v0.3.0 带来了全新 IMT 风格紧凑界面与跨区联合画线：'
+        '感谢订阅「交通标线画家」！零 Harmony、零外部资产依赖、零原版存档污染。本次 v0.3.0 带来了全新简约风格紧凑界面与跨区联合画线：'
       ),
       h('div', { className: 'jm-modal-list' },
         h('div', { className: 'jm-modal-item' },
           h('div', { className: 'jm-modal-rowhead' },
             h('span', { className: 'jm-modal-badge' }, '界面重构'),
-            h('b', null, 'IMT 风格 4 工作台 + 列表悬停高亮：')
+            h('b', null, '简约风格 4 工作台 + 列表悬停高亮：')
           ),
           h('div', { className: 'jm-modal-desc' }, '面板大幅瘦身，本路口标线/填充/字标置顶带色点显示，鼠标移到哪行地图上就实时金光高亮哪条，画线、手动调整与剪切原地一键切换。')
         ),

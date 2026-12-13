@@ -31,11 +31,11 @@ A standalone, **100% cosmetic** road, junction, and roundabout marking studio fo
   <ForumLink Value="https://forum.paradoxplaza.com/forum/threads/traffic-marking-painter-support-bug-reports-feedback.1955202/" />
   <ModVersion Value="0.3.0" />
   <GameVersion Value="1.*" />
-  <ChangeLog>- IMT-Style Compact 4-Tab Studio UI: Slimmer 468rem panel with a pinned searchable junction switcher, 4 workspace tabs (Lines / Fills / Symbols / Manage), top element lists with paint color dots &amp; 3D golden hover highlight, non-occluding 3D cyan selection frame with auto-scroll list sync, prominent collapsible Fine-Tune drawer that auto-lifts on expand, persistent Recent Styles (last 8 tuned presets), and crisp vector icons.
+  <ChangeLog>- Minimalist Compact 4-Tab Studio UI: Slimmer 468rem panel with a pinned searchable junction switcher, 4 workspace tabs (Lines / Fills / Symbols / Manage), top element lists with paint color dots &amp; 3D golden hover highlight, non-occluding 3D cyan selection frame with auto-scroll list sync, prominent collapsible Fine-Tune drawer that auto-lifts on expand, persistent Recent Styles (last 8 tuned presets), and crisp vector icons.
 - Hybrid Junction + Road Shift-Merge Selection: Click "+ Expand" then Shift+Left-Click adjacent road segments or junctions to merge them into one unified workspace for seamless cross-seam lines and continuous DCEL gore fills (saved cleanly in external JSON).
 - Duplicate ID Prevention, Legacy Save Auto-Healing &amp; Multi-Rule Slider Sync: Fixed session counter restarts causing duplicate curve IDs (which could select the wrong line or disrupt gore faces), auto-heals existing saves on load without data loss, and updates all CAD-trimmed rules together when adjusting sliders.
 - Redesigned High-Contrast Highway Gore Toolbar Icon &amp; Persistent One-Time v0.3.0 Changelog Notice (saved to ModsSettings/JunctionMarkings/ui_prefs.json).
-- IMT 风格紧凑 4 工作台界面重构：面板瘦身至 468rem，新增顶部可搜索路口切换栏、4 大工作台横栏（标线 / 填充 / 字标 / 骨架存档）、本路口列表置顶带漆色圆点 + 3D 路面悬停金光高亮、不遮挡漆面的 3D 青色选中外框与列表自动滚动、醒目可折叠「精细微调参数」（展开自动上抬 + 持久化「最近使用」8 组参数一键复用）及全矢量图标。
+- 简约风格紧凑 4 工作台界面重构：面板瘦身至 468rem，新增顶部可搜索路口切换栏、4 大工作台横栏（标线 / 填充 / 字标 / 骨架存档）、本路口列表置顶带漆色圆点 + 3D 路面悬停金光高亮、不遮挡漆面的 3D 青色选中外框与列表自动滚动、醒目可折叠「精细微调参数」（展开自动上抬 + 持久化「最近使用」8 组参数一键复用）及全矢量图标。
 - 路口 + 相邻路段 Shift 联合扩选：点顶部「+ 扩选」后按住 Shift+左键可将路口与相邻路段/匝道合并为统一工作区，跨接缝一笔连续画线与导流岛整体闭合填充，外置存档完整持久化。
 - 根治重开游戏曲线 ID 冲突与多规则滑块同步：彻底修复重开游戏后新画标线偶发 ID 撞车导致点选错线或导流网格扩张的底层问题，读档自动无损修复历史存档重复 ID，并修复 CAD 剪切多规则曲线调滑块同步生效。
 - 全新高辨识度高速分流导流带工具栏图标 + 仅弹一次的 v0.3.0 感谢与更新公告（持久化记录于 ModsSettings/JunctionMarkings/ui_prefs.json）。</ChangeLog>
