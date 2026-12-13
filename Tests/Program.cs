@@ -847,6 +847,30 @@ namespace JunctionMarkings.Tests
             }
             Check(validArrows == allArrowKinds.Length,
                 $"All {allArrowKinds.Length} CS2-authentic curved road arrows emit valid barbed meshes ({validArrows}/{allArrowKinds.Length})");
+
+            // 24. Twisted 3D elevated bridge Y-fork quad uses cross-diagonal upper envelope + 12m CarLane pin radius,
+            //     while flat city streets stay 0.0mm flush at exact BasePaintLift (8mm).
+            var bridgeSf = new SurfaceField(20f);
+            // Saddle/twisted bridge quad: diagonal (a-c) at Y=20.00, opposite diagonal (b-d) at Y=20.08 (4cm higher at center!)
+            bridgeSf.AddQuad(new Vec3(0, 20.00f, 0), new Vec3(12, 20.08f, 0), new Vec3(12, 20.00f, 12), new Vec3(0, 20.08f, 12), isFiller: true);
+            float twistedMidY = bridgeSf.SampleY(6f, 6f, 20f);
+            Check(twistedMidY >= 20.075f,
+                $"Twisted elevated bridge quad tracks higher diagonal upper envelope at center (got {twistedMidY:0.000}, expected >=20.075)");
+
+            var wideGoreSf = new SurfaceField(20f);
+            wideGoreSf.AddQuad(new Vec3(0, 20.0f, 0), new Vec3(16, 20.0f, 0), new Vec3(16, 20.0f, 16), new Vec3(0, 20.0f, 16), isFiller: true);
+            // CarLane pins along left & right edges (8m away from center x=8, z=8!) with +12cm elevated bridge dome residual
+            wideGoreSf.AddHeightPin(new Vec3(0.5f, 20.12f, 8f));
+            wideGoreSf.AddHeightPin(new Vec3(15.5f, 20.12f, 8f));
+            float wideCenterY = wideGoreSf.SampleY(8f, 8f, 20f);
+            Check(wideCenterY > 20.05f,
+                $"Wide 16m elevated bridge gore carries CarLane dome correction across center (got {wideCenterY:0.000}, expected >20.050)");
+
+            var flatCitySf = new SurfaceField(0f);
+            flatCitySf.AddQuad(new Vec3(-10, 0f, -10), new Vec3(10, 0f, -10), new Vec3(10, 0f, 10), new Vec3(-10, 0f, 10), isFiller: false);
+            Vec3 flatProj = flatCitySf.ProjectXZ(new Vec2(0f, 0f), 0f, 0);
+            Check(Math.Abs(flatProj.Y - SurfaceField.BasePaintLift) < 1e-4f,
+                $"Flat city street stays razor-flush at exact BasePaintLift=8mm (got {flatProj.Y * 1000f:0.1}mm)");
         }
     }
 }

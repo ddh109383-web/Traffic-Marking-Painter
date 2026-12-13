@@ -27,12 +27,10 @@ A standalone, **100% cosmetic** road, junction, and roundabout marking studio fo
   <Screenshot Value="Assets/Cover/TrafficMarkingPainter_Showcase.jpg" />
   <Tag Value="Code Mod" />
   <ForumLink Value="https://forum.paradoxplaza.com/forum/threads/traffic-marking-painter-support-bug-reports-feedback.1955202/" />
-  <ModVersion Value="0.2.0" />
+  <ModVersion Value="0.2.1" />
   <GameVersion Value="1.*" />
-  <ChangeLog>v0.2.0 — Initial Paradox Mods Release:
-- Full junction, roundabout, transition-node &amp; multi-segment viaduct marking studio.
-- Japanese-style expressway presets, CAD Trim/Break, curved DCEL + free polygon gore fills, CS2-style arrows &amp; TrueType road text.
-- Built-in 12-language localization with live language switching and custom translation template export.
-- External save storage in ModsData/JunctionMarkings/Saves with zero vanilla save pollution.</ChangeLog>
+  <ChangeLog>v0.2.1 — Elevated Bridge Gore Fitting Fix:
+- Fixed sinking in the center of large/twisted elevated bridge Y-fork gores by adding cross-diagonal upper-envelope sampling on non-planar road quads.
+- Expanded CarLane-only junction-node height-pin coverage (radius 12m, up to 35cm dome residual) and tightened fill triangulation to 1.0m max edge while keeping flat city streets razor-flush at 8mm.</ChangeLog>
   <ExternalLink Type="github" Url="https://github.com/ddh109383-web/Traffic-Marking-Painter" />
 </Publish>

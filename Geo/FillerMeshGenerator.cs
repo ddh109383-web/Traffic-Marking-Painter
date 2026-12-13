@@ -359,7 +359,7 @@ namespace JunctionMarkings.Geo
                 Vec2 outA = ccwPoly[i], outB = ccwPoly[j];
                 Vec2 inA = inner[i], inB = inner[j];
                 float edgeLen = Math.Max(Vec2.Distance(outA, outB), Vec2.Distance(inA, inB));
-                int steps = Math.Max(1, Math.Min(64, (int)Math.Ceiling(edgeLen / 1.5f)));
+                int steps = Math.Max(1, Math.Min(64, (int)Math.Ceiling(edgeLen / 1.0f)));
 
                 Vec3 prevO = surface != null ? surface.ProjectXZ(outA, hintY, layer) : new Vec3(outA, hintY + Lift(layer));
                 Vec3 prevI = surface != null ? surface.ProjectXZ(inA, hintY, layer) : new Vec3(inA, hintY + Lift(layer));
@@ -415,7 +415,7 @@ namespace JunctionMarkings.Geo
                 if (PlanarTopology.SignedArea(piece) < 1e-5f) continue;
 
                 for (int k = 1; k + 1 < piece.Count; k++)
-                    EmitSubdividedTriangle(piece[0], piece[k], piece[k + 1], 1.5f, hintY, layer, surface, mesh, 0);
+                    EmitSubdividedTriangle(piece[0], piece[k], piece[k + 1], 1.0f, hintY, layer, surface, mesh, 0);
             }
         }
 

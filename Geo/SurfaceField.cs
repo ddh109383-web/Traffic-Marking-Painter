@@ -52,6 +52,15 @@ namespace JunctionMarkings.Geo
         {
             AddTriangle(a, b, c, isFiller);
             AddTriangle(a, c, d, isFiller);
+            // On warped/twisted elevated highway ramps & bridge Y-forks, one quad diagonal can sag several cm below
+            // the opposite diagonal. Adding the cross-diagonal pair when non-planar (>2mm twist) lets SamplePatchY's
+            // upper-envelope pass track the true convex bridge deck with 0.0mm change on flat city streets!
+            float diagDiff = Math.Abs(0.5f * (a.Y + c.Y) - 0.5f * (b.Y + d.Y));
+            if (diagDiff > 0.002f)
+            {
+                AddTriangle(a, b, d, isFiller);
+                AddTriangle(b, c, d, isFiller);
+            }
         }
 
         public void AddTriangle(Vec3 a, Vec3 b, Vec3 c, bool isFiller = false)
@@ -167,15 +176,17 @@ namespace JunctionMarkings.Geo
             }
             m_Indexed = true;
 
-            // Resolve true CarLane 3D height-correction pins against the indexed base patch surface
-            // Strictly cap residual at 8 cm so raised sidewalks (+15cm), curbs, or bridges can NEVER lift road paint!
+            // Resolve true CarLane 3D height-correction pins against the indexed base patch surface.
+            // Pins are collected ONLY from vehicle CarLanes inside junction Nodes (never sidewalks/curbs or regular
+            // city-street segments), so allowing up to 35 cm corrects steep elevated bridge Y-fork domes with 0.0mm
+            // impact on flat city streets!
             m_Pins.Clear();
             for (int i = 0; i < m_RawPins.Count; i++)
             {
                 Vec3 pt = m_RawPins[i];
                 float baseY = SamplePatchY(pt.X, pt.Z, pt.Y);
                 float delta = pt.Y - baseY;
-                if (delta <= 0.003f || delta > 0.08f)
+                if (delta <= 0.003f || delta > 0.35f)
                     continue;
 
                 bool merged = false;
@@ -213,13 +224,13 @@ namespace JunctionMarkings.Geo
             if (m_Pins.Count == 0)
                 return baseY;
 
-            const float radius = 5.5f;
+            const float radius = 12.0f;
             const float radiusSq = radius * radius;
             float sumW = 0f, sumWD = 0f, maxContrib = 0f;
             for (int i = 0; i < m_Pins.Count; i++)
             {
                 HeightPin pin = m_Pins[i];
-                if (Math.Abs(pin.BaseY - baseY) > 0.80f)
+                if (Math.Abs(pin.BaseY - baseY) > 1.20f)
                     continue;
                 float dx = x - pin.X;
                 float dz = z - pin.Z;
