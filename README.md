@@ -1,30 +1,31 @@
-# 交通标线画家 / Traffic Marking Painter
+# Traffic Marking Painter
 
-独立 Cities: Skylines II 纯外观路口、环岛与道路精细画线模组（零 Harmony 补丁，不修改行车寻路与车道路权，外置 JSON 存档绝不污染原版存档）。
+独立 *Cities: Skylines II* 纯外观路口、环岛与道路精细画线模组（零 Harmony 补丁，不修改行车寻路与车道路权，外置 JSON 存档绝不污染原版存档，内置全部 12 种游戏语言）。
 
-## 封面与展示素材
-- 封面海报：[TrafficMarkingPainter_Cover.jpg](Assets/Cover/TrafficMarkingPainter_Cover.jpg)
-- 游戏实拍（复杂路口导流岛与网格填充）：[TrafficMarkingPainter_InGame_1.jpg](Assets/Cover/TrafficMarkingPainter_InGame_1.jpg)
-- 游戏实拍（滨海首都高彩色高架匝道）：[TrafficMarkingPainter_InGame_2.jpg](Assets/Cover/TrafficMarkingPainter_InGame_2.jpg)
-- 效果对比展示图：[TrafficMarkingPainter_Showcase.jpg](Assets/Cover/TrafficMarkingPainter_Showcase.jpg)
+A standalone, **100% cosmetic** road, junction, and roundabout marking studio for **Cities: Skylines II** — zero Harmony patches, zero traffic AI changes, and zero save-file pollution.
 
-## 核心能力
-- **全区域覆盖**：支持十字/T字交叉路口、原版单节点环岛、多节点大环岛、变宽/Node Controller 拉伸过渡节点，以及普通路段与连续高架桥。
-- **精确锚点 + C¹ Bezier 连线与钢笔塑形**：自动对齐原版路面标线与车行道边界；支持连续跨段跟线涂装、独立分离拖拽端点、横向偏移与两头独立渐变宽度。
-- **CAD 剪切删除 (TRIM / BREAK) 与交点分段换线**：按全部可见交点精准切断多余线段，支持栏选划过连切与自由打断，绝不破坏已填好的导流岛。
-- **弧边闭合面域 + 自由多边形填充**：基于平面半边拓扑（DCEL）自动识别最小封闭区，并支持自由手点补填缺口；提供斜纹导流、V 型导流、纯色铺装与网格禁停。
-- **首都高与全套路面标线**：内置湾岸蓝块、珊瑚红块、砖橙白边 `>`、曲边斜纹路肩、减速鱼骨线、震荡条、鲨鱼齿让行、斑马线、3D 矮路缘，以及 CS2 原版风格弯曲箭头与系统 TrueType 矢量文字。
-- **多语言本地化（参照 CS2-TrafficToolbox）**：内置全部 12 种 CS2 官方语言（简中 / 繁中 / 英语 / 日语 / 韩语 / 德语 / 法语 / 西班牙语 / 意大利语 / 葡萄牙语 / 波兰语 / 俄语），实时跟随游戏语言切换，并支持在 `ModsSettings/JunctionMarkings/lang/` 中导出模板与自定义覆盖。
-- **零污染外置存档**：自动保存在 `ModsData/JunctionMarkings/Saves/<CityId>/<SaveId>.json`，支持单路口 JSON 导入/导出与一键恢复原版标线。
+## Features
 
-## 构建与安装
-```powershell
-# 编译（带官方后处理）
-.\Build.ps1 -PostProcess
+- **Full Road & Junction Coverage**
+  Supports standard intersections, vanilla roundabouts, multi-node custom roundabouts, width-transition / Node Controller stretched nodes, regular road segments, and multi-segment curved viaducts.
+- **C¹ Smooth Curves & Pen-Tool Sculpting**
+  Automatically snaps to vanilla lane dividers and carriageway edges. Supports continuous click-and-follow painting across multiple viaduct segments, independent endpoint detachment & dragging, lateral offsets, tapered start/end lane widths, and 0.2%-precision trim ranges.
+- **CAD Trim / Break & Intersection Restyling**
+  Precision trim (`X`) cleanly cuts overhanging lines at any visible intersection, supports drag-sweep fence trimming and `Shift + Click` free breaking without damaging filled gore islands, and allows restyling any sub-segment between two intersections.
+- **Curved Gore & Free Polygon Fills**
+  Uses planar half-edge topology (DCEL) to auto-detect minimal enclosed curved faces, plus a free polygon mode to patch any gap. Supports diagonal hatch, V-chevron hatch, solid fill, and no-stopping box grids with 1° angle tuning and viaduct height offset.
+- **Japanese-Style & Full Road Marking Library**
+  Includes Japanese-style dual-edge color blocks, terracotta `>` chevron lanes, full-lane color bands, curved hatched shoulders, speed-reduction fishbone teeth, rumble strips, shark-teeth yield triangles, crosswalks, bike crossings, 3D low curbs, CS2-style curved road arrows, and TrueType vector road text.
+- **12 Built-in Game Languages**
+  Automatically follows your active game language (`en-US`, `zh-HANS`, `zh-HANT`, `ja-JP`, `ko-KR`, `de-DE`, `fr-FR`, `es-ES`, `it-IT`, `pt-BR`, `pl-PL`, `ru-RU`), with template export and custom override support in `ModsSettings/JunctionMarkings/lang/`.
+- **Zero-Pollution External Storage & Vanilla Recovery**
+  Markings are saved externally to `ModsData/JunctionMarkings/Saves/<CityId>/<SaveId>.json`, with per-junction JSON import/export, automatic restoration of hidden vanilla markings before saving, and 1-click citywide recovery.
 
-# 运行纯几何与拓扑单元测试
-dotnet run --project .\Tests\JunctionMarkings.Tests.csproj
+## Shortcuts
 
-# 安装到 CS2 本地 Mods 目录
-.\Install.ps1
-```
+- **`H`** — Toggle clean preview (hide/show all anchors and guides)
+- **`X`** — Enter CAD Trim mode
+- **`[ / ]`** — Rotate arrows, symbols, or hatch angles
+- **`Ctrl+Z` / `Ctrl+Y`** — Undo / Redo
+- **`Delete`** — Delete selected marking, fill, or symbol
+- **`Esc`** — Close tool
