@@ -1,6 +1,7 @@
 # Build outputs
 bin/
 obj/
+Library/
 Tests/bin/
 Tests/obj/
 

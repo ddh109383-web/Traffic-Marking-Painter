@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Publish>
+  <!-- Leave ModId empty on first publish; after uploading, paste the returned numeric ModId here for future updates. -->
+  <ModId Value="" />
+  <DisplayName Value="Traffic Marking Painter" />
+  <ShortDescription Value="Purely cosmetic junction, roundabout &amp; road marking studio with Shuto Expressway styles, CAD Trim, curved gore fills, and 12 languages. Zero save pollution." />
+  <LongDescription># Traffic Marking Painter (交通标线画家)
+
+A standalone, **100% cosmetic** road, junction, and roundabout marking studio for **Cities: Skylines II**.
+
+- **Zero Harmony patches &amp; zero traffic AI changes** — vehicles continue using vanilla/other-mod pathfinding untouched.
+- **Zero save-file pollution** — all markings are stored externally in `ModsData/JunctionMarkings/Saves/` and automatically restored per city/save. Safe to add or remove anytime.
+- **12 Built-in Languages** — follows your game language automatically (`en-US`, `zh-HANS`, `zh-HANT`, `ja-JP`, `ko-KR`, `de-DE`, `fr-FR`, `es-ES`, `it-IT`, `pt-BR`, `pl-PL`, `ru-RU`), plus custom translation template export in Options and the in-game panel.
+
+## Key Features
+- **Full Road &amp; Junction Coverage**: Standard intersections, vanilla roundabouts, multi-node custom roundabouts, width-transition / Node Controller stretched nodes, regular road segments, and multi-segment curved viaducts.
+- **C¹ Smooth Curves &amp; Continuous Follow-Draw**: Auto-snaps to vanilla lane dividers and carriageway edges. Click-and-follow across multiple viaduct segments, adjust start/end tapered widths, lateral offsets, and 0.2%-precision trim ranges.
+- **Shuto Expressway &amp; Standard Line Styles**: Solid, dashed, double-solid, solid-dashed, wide dashed, stop bars, shark-teeth yield triangles, crosswalks, bike crossings, 3D low curbs, Wangan blue/coral dual blocks, terracotta `&gt;` chevron lanes, full-lane color bands, curved hatched shoulders, fishbone speed teeth, and rumble strips.
+- **CAD Trim &amp; Break (`X`)**: Cut overhanging lines cleanly at any visible intersection, drag-sweep fence trim, or `Shift + Click` free break without breaking filled gore islands.
+- **Curved Gore &amp; Free Polygon Fills**: Automatic DCEL closed-face detection plus free polygon mode for gaps; diagonal hatch, V-chevron hatch, solid fill, and no-stopping box grids with 1° angle tuning and viaduct height offset.
+- **CS2-Style Road Arrows &amp; System TrueType Text**: 11 curved directional/merge/roundabout arrows, Japanese road symbols, and vector pavement text rendered directly from installed Windows TrueType fonts.
+- **Safe Vanilla Clearing**: Hide vanilla junction lines and/or arrows per junction with automatic restoration before CS2 writes saves, plus 1-click citywide restore.
+
+## Controls
+- **Toolbar Icon** (top-left) to open/close; **Esc** to close.
+- **`H`**: Toggle clean preview (hide all anchor dots and guides).
+- **`X`**: Enter CAD Trim mode.
+- **`[ / ]`**: Rotate arrows, symbols, or hatch angles.
+- **`Ctrl+Z` / `Ctrl+Y`**: Undo / Redo.
+- **`Delete`**: Delete selected marking, fill, or symbol.</LongDescription>
+  <Thumbnail Value="Assets/Cover/TrafficMarkingPainter_Cover.jpg" />
+  <Screenshot Value="Assets/Cover/TrafficMarkingPainter_Showcase.jpg" />
+  <Tag Value="Code Mod" />
+  <ForumLink Value="" />
+  <ModVersion Value="0.2.0" />
+  <GameVersion Value="1.*" />
+  <ChangeLog>v0.2.0 — Initial Paradox Mods Release:
+- Full junction, roundabout, transition-node &amp; multi-segment viaduct marking studio.
+- Shuto Expressway presets, CAD Trim/Break, curved DCEL + free polygon gore fills, CS2-style arrows &amp; TrueType road text.
+- Built-in 12-language localization with live language switching and custom translation template export.
+- External save storage in ModsData/JunctionMarkings/Saves with zero vanilla save pollution.</ChangeLog>
+  <ExternalLink Type="github" Url="https://github.com/ddh109383-web/Traffic-Marking-Painter" />
+</Publish>

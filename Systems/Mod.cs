@@ -26,9 +26,18 @@ namespace JunctionMarkings
             Log.Info($"{kDisplayName} ({kDisplayNameZh} / {kModName}) {kVersion} loading");
 
             if (GameManager.instance.modManager.TryGetExecutableAsset(this, out ExecutableAsset asset))
+            {
                 ModDirectory = Path.GetDirectoryName(asset.path);
+            }
             else
-                ModDirectory = Path.GetDirectoryName(typeof(Mod).Assembly.Location);
+            {
+                var fallbackAsset = AssetDatabase.global.GetAsset<ExecutableAsset>(
+                    SearchFilter<ExecutableAsset>.ByCondition(
+                        a => a.definition != null && a.definition.FullName == typeof(Mod).Assembly.FullName, false));
+                ModDirectory = fallbackAsset != null
+                    ? Path.GetDirectoryName(fallbackAsset.GetMeta().path)
+                    : Path.GetDirectoryName(typeof(Mod).Assembly.Location);
+            }
 
             if (!string.IsNullOrEmpty(ModDirectory))
                 UIManager.defaultUISystem.AddHostLocation("junctionmarkings", ModDirectory, false);

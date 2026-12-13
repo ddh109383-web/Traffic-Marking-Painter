@@ -31,6 +31,8 @@
     <Reference Include="$(ManagedPath)\Colossal.Logging.dll"><Private>false</Private></Reference>
     <Reference Include="$(ManagedPath)\Colossal.Localization.dll"><Private>false</Private></Reference>
     <Reference Include="$(ManagedPath)\Colossal.IO.AssetDatabase.dll"><Private>false</Private></Reference>
+    <Reference Include="$(ManagedPath)\Colossal.AssetPipeline.dll"><Private>false</Private></Reference>
+    <Reference Include="$(ManagedPath)\Colossal.Mono.Cecil.dll"><Private>false</Private></Reference>
     <Reference Include="$(ManagedPath)\Colossal.UI.dll"><Private>false</Private></Reference>
     <Reference Include="$(ManagedPath)\Colossal.UI.Binding.dll"><Private>false</Private></Reference>
     <Reference Include="$(ManagedPath)\Unity.Entities.dll"><Private>false</Private></Reference>
