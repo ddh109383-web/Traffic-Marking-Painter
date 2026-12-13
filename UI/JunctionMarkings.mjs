@@ -949,14 +949,10 @@ function StudioPanel() {
     clearHover();
   }, [activeKey]);
 
-  // Auto-scroll the selected curve/filler row into view inside the pinned element list!
+  // Pin selected item at top of list box -> reset scrollTop to 0 so it's always immediately visible!
   useEffect(() => {
     const box = elistRef.current;
-    if (!box) return;
-    const row = box.querySelector('[data-sel="1"]');
-    if (row && row.scrollIntoView) {
-      try { row.scrollIntoView({ block: 'nearest' }); } catch {}
-    }
+    if (box) box.scrollTop = 0;
   }, [selCurveId, selFillerId, activeKey]);
 
   useEffect(() => {
@@ -1369,28 +1365,33 @@ function StudioPanel() {
           curves.length === 0
             ? h('p', { className: 'jm-empty' }, '暂无标线，点击地图锚点开始绘制或一键生成骨架。')
             : h('div', { ref: elistRef, className: 'jm-elist-scroll' },
-                curves.map((c, idx) => {
-                  const isSel = c.Id === st.SelectedCurveId;
-                  const segN = c.SegmentCount || 1;
-                  const isWide = (c.Kind >= 13 && c.Kind <= 19) || c.Kind === 9 || c.Kind === 10;
-                  const dimTxt = isWide ? `${(c.CrosswalkLength || 3.2).toFixed(2)}m` : `${(c.Width || 0.16).toFixed(2)}m`;
-                  const label = segN > 1
-                    ? `#${idx + 1} 连续涂装 (${segN}段)`
-                    : `#${idx + 1} ${LINE_KIND_NAMES[c.Kind] || '标线'}`;
-                  return h('div', {
-                    key: c.Id, className: 'jm-erow', 'data-sel': isSel ? '1' : '0',
-                    onMouseEnter: () => setHover('curve', c.Id),
-                    onClick: () => trigger('JunctionMarkings', 'selectCurve', c.Id)
-                  },
-                    h('span', { className: 'jm-edot', style: { background: colorHex(c.Color) } }),
-                    h('span', { className: 'jm-ename' }, label),
-                    h('span', { className: 'jm-emeta' }, dimTxt),
-                    !c.IsBoundary && h('button', {
-                      type: 'button', className: 'jm-iconbtn', title: segN > 1 ? '删除整条连续涂装' : '删除此标线',
-                      onClick: e => { stop(e); clearHover(); trigger('JunctionMarkings', 'deleteCurve', c.Id); }
-                    }, TRASH_ICON)
-                  );
-                })
+                (() => {
+                  const indexed = curves.map((c, idx) => ({ c, idx }));
+                  const sIdx = st.SelectedCurveId ? indexed.findIndex(x => x.c.Id === st.SelectedCurveId) : -1;
+                  const ordered = sIdx > 0 ? [indexed[sIdx], ...indexed.slice(0, sIdx), ...indexed.slice(sIdx + 1)] : indexed;
+                  return ordered.map(({ c, idx }) => {
+                    const isSel = c.Id === st.SelectedCurveId;
+                    const segN = c.SegmentCount || 1;
+                    const isWide = (c.Kind >= 13 && c.Kind <= 19) || c.Kind === 9 || c.Kind === 10;
+                    const dimTxt = isWide ? `${(c.CrosswalkLength || 3.2).toFixed(2)}m` : `${(c.Width || 0.16).toFixed(2)}m`;
+                    const label = segN > 1
+                      ? `#${idx + 1} 连续涂装 (${segN}段)`
+                      : `#${idx + 1} ${LINE_KIND_NAMES[c.Kind] || '标线'}`;
+                    return h('div', {
+                      key: c.Id, className: 'jm-erow', 'data-sel': isSel ? '1' : '0',
+                      onMouseEnter: () => setHover('curve', c.Id),
+                      onClick: () => trigger('JunctionMarkings', 'selectCurve', c.Id)
+                    },
+                      h('span', { className: 'jm-edot', style: { background: colorHex(c.Color) } }),
+                      h('span', { className: 'jm-ename' }, label),
+                      h('span', { className: 'jm-emeta' }, dimTxt),
+                      !c.IsBoundary && h('button', {
+                        type: 'button', className: 'jm-iconbtn', title: segN > 1 ? '删除整条连续涂装' : '删除此标线',
+                        onClick: e => { stop(e); clearHover(); trigger('JunctionMarkings', 'deleteCurve', c.Id); }
+                      }, TRASH_ICON)
+                    );
+                  });
+                })()
               )
         )
       );
@@ -1449,7 +1450,9 @@ function StudioPanel() {
         bodyNodes.push(
           h('div', { key: 'tbar', className: 'jm-targetbar', 'data-live': (hasSelCurve || isPick) ? '1' : '0' },
             h('span', null, isPick
-              ? '点选模式：单击路面任意标线选中（右键退出）'
+              ? (hasSelCurve
+                  ? (strokeN > 1 ? `点选连续涂装 (${strokeN}段)` : `点选已选中 #${selIdx + 1}`)
+                  : '点选模式：单击路面任意标线选中（右键退出）')
               : hasSelCurve
                 ? (strokeN > 1 ? `编辑连续涂装 (${strokeN}段同步)` : `正在编辑 #${selIdx + 1}`)
                 : '画新线模式（点起点拉到终点；Alt+点选改已有线）'),
@@ -1697,20 +1700,25 @@ function StudioPanel() {
           ),
           fillers.length === 0
             ? h('p', { className: 'jm-empty' }, freePoly ? '依次点选缺口各角，点回黄圈起点或右键即刻填充。' : '将鼠标移到曲线围成的封闭区域内单击即可填充。')
-            : h('div', { className: 'jm-elist-scroll' },
-                fillers.map((f, idx) => h('div', {
-                  key: f.Id, className: 'jm-erow', 'data-sel': f.Id === st.SelectedFillerId ? '1' : '0',
-                  onMouseEnter: () => setHover('filler', f.Id),
-                  onClick: () => trigger('JunctionMarkings', 'selectFiller', f.Id)
-                },
-                  h('span', { className: 'jm-edot', style: { background: colorHex(f.Color) } }),
-                  h('span', { className: 'jm-ename' }, `#${idx + 1} ${FILL_KIND_NAMES[f.Kind] || '填充区'}`),
-                  h('span', { className: 'jm-emeta' }, `${Math.round(f.AngleDeg || 0)}°`),
-                  h('button', {
-                    type: 'button', className: 'jm-iconbtn', title: '删除此填充',
-                    onClick: e => { stop(e); clearHover(); trigger('JunctionMarkings', 'deleteFiller', f.Id); }
-                  }, TRASH_ICON)
-                ))
+            : h('div', { ref: elistRef, className: 'jm-elist-scroll' },
+                (() => {
+                  const indexed = fillers.map((f, idx) => ({ f, idx }));
+                  const sIdx = st.SelectedFillerId ? indexed.findIndex(x => x.f.Id === st.SelectedFillerId) : -1;
+                  const ordered = sIdx > 0 ? [indexed[sIdx], ...indexed.slice(0, sIdx), ...indexed.slice(sIdx + 1)] : indexed;
+                  return ordered.map(({ f, idx }) => h('div', {
+                    key: f.Id, className: 'jm-erow', 'data-sel': f.Id === st.SelectedFillerId ? '1' : '0',
+                    onMouseEnter: () => setHover('filler', f.Id),
+                    onClick: () => trigger('JunctionMarkings', 'selectFiller', f.Id)
+                  },
+                    h('span', { className: 'jm-edot', style: { background: colorHex(f.Color) } }),
+                    h('span', { className: 'jm-ename' }, `#${idx + 1} ${FILL_KIND_NAMES[f.Kind] || '填充区'}`),
+                    h('span', { className: 'jm-emeta' }, `${Math.round(f.AngleDeg || 0)}°`),
+                    h('button', {
+                      type: 'button', className: 'jm-iconbtn', title: '删除此填充',
+                      onClick: e => { stop(e); clearHover(); trigger('JunctionMarkings', 'deleteFiller', f.Id); }
+                    }, TRASH_ICON)
+                  ));
+                })()
               )
         ),
         h('div', { key: 'fcats', className: 'jm-cattabs', role: 'tablist' },

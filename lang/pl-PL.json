@@ -737,5 +737,11 @@
   "已清空最近使用记录": "Wyczyszczono historię ostatnich ustawień",
   "距{0}": "odst.{0}",
   "感谢订阅「交通标线画家」！零 Harmony、零外部资产依赖、零原版存档污染。本次 v0.3.0 带来了全新简约风格紧凑界面与跨区联合画线：": "Dziękujemy za subskrypcję Traffic Marking Painter! Zero Harmony, zero wymaganych paczek i zero zaśmiecania zapisu. Wersja 0.3.0 wprowadza minimalistyczny kompaktowy interfejs i łączoną edycję skrzyżowań z odcinkami:",
-  "简约风格 4 工作台 + 列表悬停高亮：": "Minimalistyczne 4 zakładki + podświetlanie na mapie: "
+  "简约风格 4 工作台 + 列表悬停高亮：": "Minimalistyczne 4 zakładki + podświetlanie na mapie: ",
+  "点选已选中 #{0}": "Wybrano #{0}",
+  "点选连续涂装 ({0}段)": "Wybrano ({0} odc.)",
+  "已取消选中当前标线": "Odznaczono bieżącą linię",
+  "已取消选中当前填充": "Odznaczono bieżące wypełnienie",
+  "已取消选中当前字标": "Odznaczono bieżący symbol",
+  "已放开当前区域，左键可另选路口/路段（关闭面板请按 Esc 或点 ×）": "Zwolniono obszar — LPM na inne skrzyżowanie/odcinek (zamknij: Esc lub ×)"
 }

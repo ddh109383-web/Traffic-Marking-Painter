@@ -737,5 +737,11 @@
   "已清空最近使用记录": "Historique récent vidé",
   "距{0}": "éc.{0}",
   "感谢订阅「交通标线画家」！零 Harmony、零外部资产依赖、零原版存档污染。本次 v0.3.0 带来了全新简约风格紧凑界面与跨区联合画线：": "Merci de vous être abonné à Traffic Marking Painter ! Sans Harmony, sans pack requis, sans pollution de sauvegarde. La v0.3.0 introduit une interface minimaliste compacte et la sélection hybride carrefour + route :",
-  "简约风格 4 工作台 + 列表悬停高亮：": "Studio minimaliste 4 onglets + survol lumineux : "
+  "简约风格 4 工作台 + 列表悬停高亮：": "Studio minimaliste 4 onglets + survol lumineux : ",
+  "点选已选中 #{0}": "Sélectionné #{0}",
+  "点选连续涂装 ({0}段)": "Tracé ({0} seg.)",
+  "已取消选中当前标线": "Ligne désélectionnée",
+  "已取消选中当前填充": "Remplissage désélectionné",
+  "已取消选中当前字标": "Symbole désélectionné",
+  "已放开当前区域，左键可另选路口/路段（关闭面板请按 Esc 或点 ×）": "Zone relâchée — Clic gauche sur un autre carrefour/segment (fermer avec Échap ou ×)"
 }

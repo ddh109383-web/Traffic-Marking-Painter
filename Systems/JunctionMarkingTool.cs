@@ -647,7 +647,7 @@ namespace JunctionMarkings
             bool leftClick = applyAction.WasPressedThisFrame() || (modHeld && Input.GetMouseButtonDown(0));
             bool leftHeld = applyAction.IsPressed() || ((m_DraggingHandle != 0 || modHeld) && Input.GetMouseButton(0));
             bool leftReleased = applyAction.WasReleasedThisFrame() || Input.GetMouseButtonUp(0);
-            bool rightClick = secondaryApplyAction.WasPressedThisFrame();
+            bool rightClick = secondaryApplyAction.WasReleasedThisFrame();
 
             if (rightClick)
             {
@@ -864,6 +864,8 @@ namespace JunctionMarkings
 
         private void HandleRightClick()
         {
+            // Right-click progressively steps back / deselects and NEVER closes the panel (close with X, Esc, or toolbar button),
+            // matching CS2-TrafficToolbox's WasReleasedThisFrame() camera-safe right-click convention.
             if (Mode == EditMode.FillFace && m_FreePolyPts.Count > 0)
             {
                 if (m_FreePolyPts.Count >= 3)
@@ -872,11 +874,9 @@ namespace JunctionMarkings
                     PopFreePolyPoint();
                 return;
             }
-            if (PickExistingMode)
+            if (m_DraggingHandle != 0)
             {
-                PickExistingMode = false;
-                StatusHint = "已退出点选标线模式，回到画线状态";
-                UiRevision++;
+                m_DraggingHandle = 0;
                 return;
             }
             if (m_CorridorStartEdge != Entity.Null)
@@ -894,31 +894,58 @@ namespace JunctionMarkings
                 UiRevision++;
                 return;
             }
-            if (m_DraggingHandle != 0)
+            if (PickExistingMode)
             {
-                m_DraggingHandle = 0;
+                PickExistingMode = false;
+                StatusHint = "已退出点选标线模式，回到画线状态";
+                UiRevision++;
                 return;
             }
-            if (Mode != EditMode.PickJunction)
-            {
-                if (ActiveEntry != null && Mode != EditMode.ConnectLine)
-                {
-                    Mode = EditMode.ConnectLine;
-                    StatusHint = "已返回画线模式";
-                    UiRevision++;
-                    return;
-                }
-                CloseTool();
-                return;
-            }
-            if (ActiveEntry != null)
+            if (Mode == EditMode.PickJunction && ActiveEntry != null)
             {
                 Mode = EditMode.ConnectLine;
                 StatusHint = "已退出扩选模式，返回画线";
                 UiRevision++;
                 return;
             }
-            CloseTool();
+            if (!string.IsNullOrEmpty(SelectedCurveId))
+            {
+                SelectedCurveId = "";
+                SelectedRuleId = "";
+                SelectedStrokeCurveIds.Clear();
+                AutoSelectedJustDrawn = false;
+                StatusHint = "已取消选中当前标线";
+                UiRevision++;
+                return;
+            }
+            if (!string.IsNullOrEmpty(SelectedFillerId))
+            {
+                SelectedFillerId = "";
+                StatusHint = "已取消选中当前填充";
+                UiRevision++;
+                return;
+            }
+            if (!string.IsNullOrEmpty(SelectedSymbolId))
+            {
+                SelectedSymbolId = "";
+                StatusHint = "已取消选中当前字标";
+                UiRevision++;
+                return;
+            }
+            if (ActiveEntry != null && Mode != EditMode.ConnectLine && Mode != EditMode.PickJunction)
+            {
+                Mode = EditMode.ConnectLine;
+                StatusHint = "已返回画线模式";
+                UiRevision++;
+                return;
+            }
+            if (ActiveEntry != null)
+            {
+                DeselectJunction();
+                StatusHint = "已放开当前区域，左键可另选路口/路段（关闭面板请按 Esc 或点 ×）";
+                UiRevision++;
+            }
+            // With nothing selected, right-click intentionally does nothing (close with X / Esc / toolbar button).
         }
 
         // -------------------- Mode 0: Pick Junction / Roundabout / Road Segment --------------------

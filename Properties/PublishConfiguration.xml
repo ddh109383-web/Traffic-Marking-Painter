@@ -29,11 +29,11 @@ A standalone, **100% cosmetic** road, junction, and roundabout marking studio fo
   <Screenshot Value="Assets/Cover/TrafficMarkingPainter_Showcase.jpg" />
   <Tag Value="Code Mod" />
   <ForumLink Value="https://forum.paradoxplaza.com/forum/threads/traffic-marking-painter-support-bug-reports-feedback.1955202/" />
-  <ModVersion Value="0.3.1" />
+  <ModVersion Value="0.3.2" />
   <GameVersion Value="1.*" />
-  <ChangeLog>- Toolbar Icon Alpha-Mask Hotfix: Removed the opaque SVG background rectangle so CS2's FloatingButton renders the crisp highway Y-fork &amp; V-chevron gore silhouette cleanly on the top toolbar (while preserving the dark-asphalt white &amp; yellow badge inside the studio panel).
-- Minimalist Wording Polish: Updated the in-game welcome notice &amp; 12-language UI labels to "Minimalist Style" (without re-triggering the notice for v0.3.0 users).
-- 工具栏图标遮罩热修：移除 SVG 不透明底框，适配 CS2 原生工具栏按钮的 Alpha 透明遮罩机制，现可清晰呈现高速 Y 型分流导流带剪影（面板标题内继续保留深沥青白黄配色徽标）。
-- 文案同步更新：游戏内欢迎弹窗与 12 语言词条已同步替换为「简约风格」（已看过 v0.3.0 公告的玩家不会重复弹出）。</ChangeLog>
+  <ChangeLog>- Pin Selected Line/Fill to Top of List: Picking a curve or fill on the road (or from the list) now pins it directly to Row #1 of the element box with its original #N index and resets scroll to top; also shortened the pick-mode status text so the action buttons never get squeezed.
+- Safe Progressive Right-Click (No Accidental Panel Close): Right-click now triggers on release (avoiding camera-drag conflicts) and progressively cancels current stroke -> exits pick/expand mode -> deselects current line/fill/symbol -> returns to draw -> releases current junction back to selection, never closing the panel (close cleanly with ×, Esc, or the toolbar button).
+- 选中标线/填充列表框置顶：无论在路面点选还是列表点击，当前编辑的标线或填充都会自动置顶显示在列表第 1 行（保留原 #N 序号），并修复点选状态下右侧快捷按钮被挤压的问题。
+- 右键逐级取消、绝不误关面板：右键改为松开触发（不与右键拖转镜头冲突），按「取消起笔 → 退出点选/扩选 → 取消选中当前线/填充/字标 → 返回画线 → 放开当前路口重选」逐级退回，不再误关整个模组（关闭面板统一使用 × / Esc / 工具栏图标）。</ChangeLog>
   <ExternalLink Type="github" Url="https://github.com/ddh109383-web/Traffic-Marking-Painter" />
 </Publish>

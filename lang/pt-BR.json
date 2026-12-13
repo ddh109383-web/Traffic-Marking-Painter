@@ -737,5 +737,11 @@
   "已清空最近使用记录": "Histórico recente limpo",
   "距{0}": "esp.{0}",
   "感谢订阅「交通标线画家」！零 Harmony、零外部资产依赖、零原版存档污染。本次 v0.3.0 带来了全新简约风格紧凑界面与跨区联合画线：": "Obrigado por assinar o Traffic Marking Painter! Zero Harmony, zero dependências externas e zero poluição no save. A v0.3.0 traz uma interface minimalista compacta e edição híbrida cruzamento + estrada:",
-  "简约风格 4 工作台 + 列表悬停高亮：": "Estúdio minimalista de 4 abas + destaque ao passar o mouse: "
+  "简约风格 4 工作台 + 列表悬停高亮：": "Estúdio minimalista de 4 abas + destaque ao passar o mouse: ",
+  "点选已选中 #{0}": "Selecionada #{0}",
+  "点选连续涂装 ({0}段)": "Traço ({0} trechos)",
+  "已取消选中当前标线": "Linha desmarcada",
+  "已取消选中当前填充": "Preenchimento desmarcado",
+  "已取消选中当前字标": "Símbolo desmarcado",
+  "已放开当前区域，左键可另选路口/路段（关闭面板请按 Esc 或点 ×）": "Área liberada — Clique esquerdo em outro cruzamento/trecho (fechar com Esc ou ×)"
 }
