@@ -4,6 +4,8 @@
 
 ## 封面与展示素材
 - 封面海报：[TrafficMarkingPainter_Cover.jpg](Assets/Cover/TrafficMarkingPainter_Cover.jpg)
+- 游戏实拍（复杂路口导流岛与网格填充）：[TrafficMarkingPainter_InGame_1.jpg](Assets/Cover/TrafficMarkingPainter_InGame_1.jpg)
+- 游戏实拍（滨海首都高彩色高架匝道）：[TrafficMarkingPainter_InGame_2.jpg](Assets/Cover/TrafficMarkingPainter_InGame_2.jpg)
 - 效果对比展示图：[TrafficMarkingPainter_Showcase.jpg](Assets/Cover/TrafficMarkingPainter_Showcase.jpg)
 
 ## 核心能力

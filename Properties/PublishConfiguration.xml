@@ -29,6 +29,8 @@ A standalone, **100% cosmetic** road, junction, and roundabout marking studio fo
 - **`Ctrl+Z` / `Ctrl+Y`**: Undo / Redo.
 - **`Delete`**: Delete selected marking, fill, or symbol.</LongDescription>
   <Thumbnail Value="Assets/Cover/TrafficMarkingPainter_Cover.jpg" />
+  <Screenshot Value="Assets/Cover/TrafficMarkingPainter_InGame_1.jpg" />
+  <Screenshot Value="Assets/Cover/TrafficMarkingPainter_InGame_2.jpg" />
   <Screenshot Value="Assets/Cover/TrafficMarkingPainter_Showcase.jpg" />
   <Tag Value="Code Mod" />
   <ForumLink Value="" />
