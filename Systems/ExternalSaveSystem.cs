@@ -403,26 +403,81 @@ namespace JunctionMarkings
                         continue;
                     }
 
-                    Entity bestNode = Entity.Null;
-                    float bestNodeDist = saved.IsMultiNodeCluster ? Math.Max(18f, saved.Radius) : JunctionStoreCodec.MaxMatchDistance;
-
-                    for (int i = 0; i < liveNodes.Count; i++)
+                    var matchedNodes = new List<Entity>();
+                    if (saved.NodeCentersXYZ != null && saved.NodeCentersXYZ.Count >= 3)
                     {
-                        float d = Vec3.DistanceXZ(liveNodes[i].Pos, savedCenter);
-                        if (d < bestNodeDist && Math.Abs(liveNodes[i].Pos.Y - savedCenter.Y) < 8f)
+                        for (int k = 0; k + 2 < saved.NodeCentersXYZ.Count; k += 3)
                         {
-                            bestNodeDist = d;
-                            bestNode = liveNodes[i].Node;
+                            var target = new Vec3(saved.NodeCentersXYZ[k], saved.NodeCentersXYZ[k + 1], saved.NodeCentersXYZ[k + 2]);
+                            Entity bestN = Entity.Null;
+                            float bestD = JunctionStoreCodec.MaxMatchDistance;
+                            for (int i = 0; i < liveNodes.Count; i++)
+                            {
+                                float d = Vec3.DistanceXZ(liveNodes[i].Pos, target);
+                                if (d < bestD && Math.Abs(liveNodes[i].Pos.Y - target.Y) < 8f)
+                                {
+                                    bestD = d;
+                                    bestN = liveNodes[i].Node;
+                                }
+                            }
+                            if (bestN != Entity.Null && !matchedNodes.Contains(bestN))
+                                matchedNodes.Add(bestN);
+                        }
+                    }
+
+                    if (matchedNodes.Count == 0)
+                    {
+                        Entity bestNode = Entity.Null;
+                        float bestNodeDist = saved.IsMultiNodeCluster ? Math.Max(18f, saved.Radius) : JunctionStoreCodec.MaxMatchDistance;
+
+                        for (int i = 0; i < liveNodes.Count; i++)
+                        {
+                            float d = Vec3.DistanceXZ(liveNodes[i].Pos, savedCenter);
+                            if (d < bestNodeDist && Math.Abs(liveNodes[i].Pos.Y - savedCenter.Y) < 8f)
+                            {
+                                bestNodeDist = d;
+                                bestNode = liveNodes[i].Node;
+                            }
+                        }
+
+                        if (bestNode != Entity.Null)
+                        {
+                            if (saved.IsMultiNodeCluster)
+                                matchedNodes.AddRange(JunctionExtractor.DetectRoundaboutCluster(EntityManager, bestNode));
+                            else
+                                matchedNodes.Add(bestNode);
+                        }
+                    }
+
+                    List<Entity> hybridEdges = null;
+                    if (saved.IsHybridCluster && saved.EdgeCentersXYZ != null && saved.EdgeCentersXYZ.Count >= 3)
+                    {
+                        hybridEdges = new List<Entity>();
+                        for (int k = 0; k + 2 < saved.EdgeCentersXYZ.Count; k += 3)
+                        {
+                            var target = new Vec3(saved.EdgeCentersXYZ[k], saved.EdgeCentersXYZ[k + 1], saved.EdgeCentersXYZ[k + 2]);
+                            Entity bestEdge = Entity.Null;
+                            float bestDist = JunctionStoreCodec.MaxMatchDistance;
+                            for (int i = 0; i < liveEdges.Count; i++)
+                            {
+                                float d = Vec3.DistanceXZ(liveEdges[i].Mid, target);
+                                if (d < bestDist && Math.Abs(liveEdges[i].Mid.Y - target.Y) < 8f)
+                                {
+                                    bestDist = d;
+                                    bestEdge = liveEdges[i].Edge;
+                                }
+                            }
+                            if (bestEdge != Entity.Null && !hybridEdges.Contains(bestEdge))
+                                hybridEdges.Add(bestEdge);
                         }
                     }
 
                     JunctionRenderSystem.JunctionEntry entry = null;
-                    if (bestNode != Entity.Null)
+                    if (matchedNodes.Count > 0)
                     {
-                        List<Entity> nodes = saved.IsMultiNodeCluster
-                            ? JunctionExtractor.DetectRoundaboutCluster(EntityManager, bestNode)
-                            : new List<Entity> { bestNode };
-                        entry = JunctionRenderSystem.Instance?.GetOrCreateForNodes(nodes, buildImmediately: false);
+                        entry = (hybridEdges != null && hybridEdges.Count > 0)
+                            ? JunctionRenderSystem.Instance?.GetOrCreateForHybrid(matchedNodes, hybridEdges, buildImmediately: false)
+                            : JunctionRenderSystem.Instance?.GetOrCreateForNodes(matchedNodes, buildImmediately: false);
                     }
 
                     if (entry != null)

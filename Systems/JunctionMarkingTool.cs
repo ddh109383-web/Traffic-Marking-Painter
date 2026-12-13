@@ -46,6 +46,8 @@ namespace JunctionMarkings
         public string SelectedRuleId { get; set; } = "";
         public string SelectedFillerId { get; set; } = "";
         public string SelectedSymbolId { get; set; } = "";
+        public string HoveredUiItemKind { get; set; } = "";
+        public string HoveredUiItemId { get; set; } = "";
 
         // Active brush presets configured by UI
         public LineStyle ActiveLineStyle = new LineStyle();
@@ -108,11 +110,10 @@ namespace JunctionMarkings
             if (entry != null && !string.IsNullOrEmpty(SelectedCurveId))
             {
                 MarkingCurve c = entry.Workspace.FindCurve(SelectedCurveId);
-                CurveRule r = !string.IsNullOrEmpty(SelectedRuleId)
-                    ? c?.Rules.Find(x => x.Id == SelectedRuleId)
-                    : (c != null && c.Rules.Count > 0 ? c.Rules[0] : null);
+                CurveRule r = JunctionWorkspace.ResolvePrimaryRule(c, SelectedRuleId);
                 if (r != null)
                 {
+                    SelectedRuleId = r.Id ?? "";
                     r.FromCurveId = null;
                     r.ToCurveId = null;
                     r.FromT = f;
@@ -171,7 +172,7 @@ namespace JunctionMarkings
                 existing.EndAnchorId = endId;
                 existing.IsStraight = false;
                 if (existing.Rules.Count == 0)
-                    existing.Rules.Add(new CurveRule { Id = $"r_{m_Seq++}", FromT = fromT, ToT = toT, Style = style });
+                    existing.Rules.Add(new CurveRule { Id = NextId(ws, "r"), FromT = fromT, ToT = toT, Style = style });
                 else
                 {
                     existing.Rules[0].FromT = fromT;
@@ -182,14 +183,14 @@ namespace JunctionMarkings
             }
             var curve = new MarkingCurve
             {
-                Id = $"c_{m_Seq++}",
+                Id = NextId(ws, "c"),
                 StartAnchorId = startId,
                 EndAnchorId = endId,
                 IsStraight = false
             };
             curve.Rules.Add(new CurveRule
             {
-                Id = $"r_{m_Seq++}",
+                Id = NextId(ws, "r"),
                 FromT = fromT,
                 ToT = toT,
                 Style = style
@@ -217,7 +218,7 @@ namespace JunctionMarkings
 
             PushUndo(entry);
             bool ok = entry.Workspace.AlignCurveEndpointToDoubleLine(
-                SelectedCurveId, isStart, side, screenRight, p => $"{p}_{m_Seq++}");
+                SelectedCurveId, isStart, side, screenRight, p => NextId(entry.Workspace, p));
             if (!ok) return false;
 
             JunctionRenderSystem.Instance.MarkDirty(entry.Key);
@@ -258,6 +259,14 @@ namespace JunctionMarkings
         private string m_DragAnchorId = "";
         private string m_DragDetachedFromId = "";
         private int m_Seq = 1;
+        public event Action<LineStyle> StyleCommitted;
+        private void NotifyStyleCommitted(LineStyle style)
+        {
+            if (style != null && style.Kind != LineStyleKind.None)
+                StyleCommitted?.Invoke(style.Clone());
+        }
+        private string NextId(JunctionWorkspace ws, string prefix) =>
+            ws != null ? ws.AllocateId(prefix, ref m_Seq) : $"{prefix}_{m_Seq++}";
 
         internal JunctionRenderSystem.JunctionEntry ActiveEntry =>
             !string.IsNullOrEmpty(ActiveKey) && JunctionRenderSystem.Instance != null &&
@@ -303,6 +312,7 @@ namespace JunctionMarkings
         {
             if (ActiveEntry == null && mode != EditMode.PickJunction)
                 return;
+            EditMode prev = Mode;
             Mode = mode;
             m_PendingStartAnchorId = null;
             m_CorridorStartEdge = Entity.Null;
@@ -312,14 +322,19 @@ namespace JunctionMarkings
             m_TrimDragUndoPushed = false;
             m_TrimClickActive = false;
             m_TrimFenceActive = false;
-            // Entering ConnectLine starts with a clean brush (no curve selected) so changing style never mutates an earlier line
+            HoveredUiItemKind = "";
+            HoveredUiItemId = "";
             if (mode == EditMode.ConnectLine)
             {
-                SelectedCurveId = "";
-                SelectedRuleId = "";
-                SelectedStrokeCurveIds.Clear();
-                AutoSelectedJustDrawn = false;
                 PickExistingMode = false;
+                // Preserve explicitly selected curve when switching between BendHandle/RuleSegment <-> ConnectLine inside the unified Lines studio!
+                if (prev != EditMode.BendHandle && prev != EditMode.RuleSegment)
+                {
+                    SelectedCurveId = "";
+                    SelectedRuleId = "";
+                    SelectedStrokeCurveIds.Clear();
+                    AutoSelectedJustDrawn = false;
+                }
             }
             UiRevision++;
         }
@@ -334,6 +349,8 @@ namespace JunctionMarkings
             PickExistingMode = false;
             SelectedFillerId = "";
             SelectedSymbolId = "";
+            HoveredUiItemKind = "";
+            HoveredUiItemId = "";
             m_PendingStartAnchorId = null;
             m_CorridorStartEdge = Entity.Null;
             m_CorridorStartAnchorId = null;
@@ -359,20 +376,24 @@ namespace JunctionMarkings
             AutoSelectedJustDrawn = false;
             SelectedFillerId = "";
             SelectedSymbolId = "";
+            HoveredUiItemKind = "";
+            HoveredUiItemId = "";
             m_PendingStartAnchorId = null;
             m_DraggingHandle = 0;
             m_TrimDragUndoPushed = false;
             m_TrimClickActive = false;
             m_TrimFenceActive = false;
-            StatusHint = $"已切换至 {(entry.Workspace.IsRoadSegment ? $"路段/高架({entry.Edges.Count}段)" : entry.Workspace.IsVanillaRoundabout ? "原版环岛" : entry.Workspace.IsMultiNodeCluster ? $"多节点环岛({entry.Nodes.Count})" : "标准路口")}";
+            if (Mode == EditMode.PickJunction)
+                Mode = EditMode.ConnectLine;
+            StatusHint = $"已切换至 {(entry.Workspace.IsHybridCluster ? $"联合区域({entry.Nodes.Count}路口+{entry.Edges.Count}段)" : entry.Workspace.IsRoadSegment ? $"路段/高架({entry.Edges.Count}段)" : entry.Workspace.IsVanillaRoundabout ? "原版环岛" : entry.Workspace.IsMultiNodeCluster ? $"多节点环岛({entry.Nodes.Count})" : "标准路口")}";
             UiRevision++;
         }
 
-        public void SelectCurve(string curveId)
+        public void SelectCurve(string curveId, bool toggleIfSame = true)
         {
             var entry = ActiveEntry;
             if (entry == null) return;
-            if (string.IsNullOrEmpty(curveId) || (curveId == SelectedCurveId && Mode != EditMode.BendHandle))
+            if (string.IsNullOrEmpty(curveId) || (toggleIfSame && curveId == SelectedCurveId && Mode != EditMode.BendHandle))
             {
                 SelectedCurveId = "";
                 SelectedRuleId = "";
@@ -385,8 +406,9 @@ namespace JunctionMarkings
             }
             var c = entry.Workspace.FindCurve(curveId);
             if (c == null) return;
+            CurveRule primary = JunctionWorkspace.ResolvePrimaryRule(c, null);
             SelectedCurveId = c.Id;
-            SelectedRuleId = c.Rules.Count > 0 ? c.Rules[0].Id : "";
+            SelectedRuleId = primary != null ? (primary.Id ?? "") : "";
             SelectedStrokeCurveIds.Clear();
             if (!string.IsNullOrEmpty(c.StrokeGroupId))
             {
@@ -399,20 +421,22 @@ namespace JunctionMarkings
             if (SelectedStrokeCurveIds.Count == 0)
                 SelectedStrokeCurveIds.Add(c.Id);
             AutoSelectedJustDrawn = false;
-            if (c.Rules.Count > 0)
+            if (primary != null && primary.Style != null)
             {
-                ActiveLineStyle = c.Rules[0].Style.Clone();
-                ActiveRuleFromT = c.Rules[0].FromT;
-                ActiveRuleToT = c.Rules[0].ToT;
+                ActiveLineStyle = primary.Style.Clone();
+                ActiveRuleFromT = primary.FromT;
+                ActiveRuleToT = primary.ToT;
                 // For multi-segment tapered strokes, read start width from the first segment and end width from the last segment
                 if (SelectedStrokeCurveIds.Count > 1)
                 {
                     MarkingCurve firstC = entry.Workspace.FindCurve(SelectedStrokeCurveIds[0]);
                     MarkingCurve lastC = entry.Workspace.FindCurve(SelectedStrokeCurveIds[SelectedStrokeCurveIds.Count - 1]);
-                    if (firstC != null && firstC.Rules.Count > 0)
-                        ActiveLineStyle.CrosswalkLength = firstC.Rules[0].Style.CrosswalkLength;
-                    if (lastC != null && lastC.Rules.Count > 0 && lastC.Rules[0].Style.EndLaneWidth > 0.05f)
-                        ActiveLineStyle.EndLaneWidth = lastC.Rules[0].Style.EndLaneWidth;
+                    CurveRule firstR = JunctionWorkspace.ResolvePrimaryRule(firstC, null);
+                    CurveRule lastR = JunctionWorkspace.ResolvePrimaryRule(lastC, null);
+                    if (firstR?.Style != null)
+                        ActiveLineStyle.CrosswalkLength = firstR.Style.CrosswalkLength;
+                    if (lastR?.Style != null && lastR.Style.EndLaneWidth > 0.05f)
+                        ActiveLineStyle.EndLaneWidth = lastR.Style.EndLaneWidth;
                 }
             }
             UiRevision++;
@@ -424,56 +448,7 @@ namespace JunctionMarkings
         /// </summary>
         public static void ApplyStyleToStrokeGroup(JunctionWorkspace ws, IReadOnlyList<string> curveIds, LineStyle baseStyle)
         {
-            if (ws == null || curveIds == null || curveIds.Count == 0 || baseStyle == null) return;
-            var group = new List<(MarkingCurve Curve, float Len)>(curveIds.Count);
-            float totalLen = 0f;
-            for (int i = 0; i < curveIds.Count; i++)
-            {
-                MarkingCurve sc = ws.FindCurve(curveIds[i]);
-                if (sc == null || sc.Rules.Count == 0) continue;
-                CurveRule r = sc.Rules[0];
-                float segLen = sc.Geometry.SubCurve(r.FromT, r.ToT).EstimateLengthXZ(24);
-                group.Add((sc, Math.Max(0.05f, segLen)));
-                totalLen += Math.Max(0.05f, segLen);
-            }
-            if (group.Count == 0) return;
-
-            bool hasTaper = baseStyle.EndLaneWidth > 0.05f && Math.Abs(baseStyle.EndLaneWidth - baseStyle.CrosswalkLength) > 0.02f;
-            bool hasLatOff = Math.Abs(baseStyle.LateralOffset) > 1e-4f;
-            float acc = 0f;
-            for (int i = 0; i < group.Count; i++)
-            {
-                LineStyle segStyle = baseStyle.Clone();
-                bool flipped = false;
-                if ((hasTaper || hasLatOff) && group.Count > 1)
-                {
-                    // Detect if this segment's geometry was flipped to match traffic arrows relative to drag order
-                    CubicBezier curSub = group[i].Curve.Geometry.SubCurve(group[i].Curve.Rules[0].FromT, group[i].Curve.Rules[0].ToT);
-                    if (i + 1 < group.Count)
-                    {
-                        Vec2 nextMid = group[i + 1].Curve.Geometry.EvaluateXZ(0.5f);
-                        flipped = Vec2.DistanceSq(curSub.A.XZ, nextMid) < Vec2.DistanceSq(curSub.D.XZ, nextMid);
-                    }
-                    else if (i > 0)
-                    {
-                        Vec2 prevMid = group[i - 1].Curve.Geometry.EvaluateXZ(0.5f);
-                        flipped = Vec2.DistanceSq(curSub.D.XZ, prevMid) < Vec2.DistanceSq(curSub.A.XZ, prevMid);
-                    }
-                }
-                if (hasTaper && totalLen > 0.1f)
-                {
-                    float u0 = acc / totalLen;
-                    float u1 = (acc + group[i].Len) / totalLen;
-                    float w0 = baseStyle.CrosswalkLength + (baseStyle.EndLaneWidth - baseStyle.CrosswalkLength) * u0;
-                    float w1 = baseStyle.CrosswalkLength + (baseStyle.EndLaneWidth - baseStyle.CrosswalkLength) * u1;
-                    segStyle.CrosswalkLength = flipped ? w1 : w0;
-                    segStyle.EndLaneWidth = flipped ? w0 : w1;
-                }
-                if (hasLatOff && flipped)
-                    segStyle.LateralOffset = -baseStyle.LateralOffset;
-                group[i].Curve.Rules[0].Style = segStyle;
-                acc += group[i].Len;
-            }
+            ws?.ApplyStyleToStrokeGroup(curveIds, baseStyle);
         }
 
         public void SelectJunctionAndCurve(string junctionKey, string curveId)
@@ -584,7 +559,7 @@ namespace JunctionMarkings
             var c = entry?.Workspace.FindCurve(SelectedCurveId);
             if (entry == null || c == null || c.IsBoundary) return false;
             PushUndo(entry);
-            if (!entry.Workspace.SplitCurve(c.Id, t, prefix => $"{prefix}_{m_Seq++}", out string leftId, out _, out _))
+            if (!entry.Workspace.SplitCurve(c.Id, t, prefix => NextId(entry.Workspace, prefix), out string leftId, out _, out _))
                 return false;
             SelectedCurveId = leftId;
             var leftCurve = entry.Workspace.FindCurve(leftId);
@@ -864,7 +839,7 @@ namespace JunctionMarkings
             PushUndo(entry);
             var filler = new AreaFiller
             {
-                Id = $"f_{m_Seq++}",
+                Id = NextId(entry.Workspace, "f"),
                 Kind = ActiveFillerKind,
                 Color = ActiveFillerColor,
                 BorderColor = ActiveFillerBorderColor,
@@ -926,8 +901,20 @@ namespace JunctionMarkings
             }
             if (Mode != EditMode.PickJunction)
             {
-                Mode = EditMode.PickJunction;
-                StatusHint = "返回选路口模式（再次右键退出工具）";
+                if (ActiveEntry != null && Mode != EditMode.ConnectLine)
+                {
+                    Mode = EditMode.ConnectLine;
+                    StatusHint = "已返回画线模式";
+                    UiRevision++;
+                    return;
+                }
+                CloseTool();
+                return;
+            }
+            if (ActiveEntry != null)
+            {
+                Mode = EditMode.ConnectLine;
+                StatusHint = "已退出扩选模式，返回画线";
                 UiRevision++;
                 return;
             }
@@ -965,16 +952,64 @@ namespace JunctionMarkings
                 pickEdge = false;
             else
             {
-                // Auto mode: pick true intersections (3+ arms), roundabouts, AND Node Controller stretched / lane-drop transition nodes;
-                // ordinary unmodified 2-edge middle road seams stay cleanly in road-segment mode.
-                if (shift && ActiveEntry?.Workspace?.IsRoadSegment == true && hitEdge != Entity.Null)
-                    pickEdge = true;
+                // Auto mode:
+                // - When Shift is held with an active road-segment AND hovering a junction node within pick radius -> allow promoting to Hybrid!
+                // - When Shift is held with an active junction/hybrid AND hovering an adjacent road edge outside node core -> allow absorbing edge into Hybrid!
+                if (shift && ActiveEntry != null)
+                {
+                    if (ActiveEntry.Workspace.IsRoadSegment && editableNode && nodeDist <= nodePickRadius)
+                        pickEdge = false;
+                    else if (!ActiveEntry.Workspace.IsRoadSegment && hitEdge != Entity.Null && (!editableNode || nodeDist > nodePickRadius))
+                        pickEdge = true;
+                    else if (ActiveEntry.Workspace.IsRoadSegment && hitEdge != Entity.Null)
+                        pickEdge = true;
+                    else if (hitEdge != Entity.Null && (!editableNode || nodeDist > nodePickRadius))
+                        pickEdge = true;
+                }
                 else if (hitEdge != Entity.Null && (!editableNode || nodeDist > nodePickRadius))
+                {
                     pickEdge = true;
+                }
             }
 
             if (pickEdge && hitEdge != Entity.Null)
             {
+                // Hybrid Shift-attach: active entry is a junction/hybrid (Nodes > 0) and user Shift-clicks an adjacent road edge!
+                if (shift && ActiveEntry != null && !ActiveEntry.Workspace.IsRoadSegment && ActiveEntry.Nodes.Count > 0)
+                {
+                    var nextEdges = new List<Entity>(ActiveEntry.Edges);
+                    bool removing = nextEdges.Contains(hitEdge);
+                    if (removing) nextEdges.Remove(hitEdge);
+                    else nextEdges.Add(hitEdge);
+
+                    var hybridCol = new Color(0.85f, 0.35f, 1.0f, 0.94f);
+                    for (int i = 0; i < nextEdges.Count; i++)
+                        DrawEdgeOutlineOverlay(overlay, nextEdges[i], hybridCol, 0.38f);
+                    if (removing)
+                        DrawEdgeOutlineOverlay(overlay, hitEdge, new Color(1f, 0.35f, 0.35f, 0.92f), 0.38f);
+
+                    StatusHint = removing
+                        ? $"Shift+左键从联合选区移除此路段（剩余 {nextEdges.Count} 段）"
+                        : $"Shift+左键将此路段并入当前路口联合编辑（{ActiveEntry.Nodes.Count} 路口 + {nextEdges.Count} 段，跨接缝连续画线与填充）";
+
+                    if (click)
+                    {
+                        var render = JunctionRenderSystem.Instance;
+                        if (render != null && render.ExpandHybridForEntry(ActiveEntry, ActiveEntry.Nodes, nextEdges))
+                        {
+                            // Remove any untouched standalone empty single-edge stub matching hitEdge
+                            if (!removing)
+                                RemoveEmptyStandaloneEdgeEntry(render, hitEdge, ActiveEntry.Key);
+                            ActiveKey = ActiveEntry.Key;
+                            StatusHint = nextEdges.Count > 0
+                                ? $"已合并为联合区域（{ActiveEntry.Nodes.Count} 路口 + {nextEdges.Count} 段道路）— 右键或点「完成扩选」开始跨区画线"
+                                : "已恢复为单路口选区";
+                            UiRevision++;
+                        }
+                    }
+                    return;
+                }
+
                 List<Entity> edges = shift && ActiveEntry?.Workspace?.IsRoadSegment == true
                     ? BuildModifiedCluster(ActiveEntry.Edges, hitEdge)
                     : new List<Entity> { hitEdge };
@@ -985,7 +1020,7 @@ namespace JunctionMarkings
 
                 StatusHint = edges.Count > 1
                     ? $"检测到连续路段/高架组合（{edges.Count} 段）— 左键选定"
-                    : "检测到普通路段/高架桥 — 左键选定（Shift+左键可串选相邻连续路段）";
+                    : "检测到普通路段/高架桥 — 左键选定（Shift+左键可串选相邻路段或合并路口）";
 
                 if (click)
                 {
@@ -1005,6 +1040,7 @@ namespace JunctionMarkings
                         SelectedRuleId = "";
                         SelectedFillerId = "";
                         SelectedSymbolId = "";
+                        if (!shift) Mode = EditMode.ConnectLine;
                         StatusHint = $"已选定路段/高架（{entry.Edges.Count} 段道路，{entry.Workspace.LanePaths.Count} 条车道，{entry.Workspace.Anchors.Count} 个锚点）";
                         UiRevision++;
                     }
@@ -1015,10 +1051,35 @@ namespace JunctionMarkings
             if (node == Entity.Null)
             {
                 StatusHint = ActiveEntry != null
-                    ? "已选中当前区域 — 在左侧导轨选择工具开始画线，或点击其他路口/路段切换"
+                    ? "扩选模式：Shift+左键合并相邻路段或路口（右键返回画线）"
                     : PickTargetFilter == 2
                         ? "仅选路段模式：将鼠标移到任意普通道路或高架桥段上左键选定（Shift+左键串选多段）"
-                        : "将鼠标移到路口/环岛或道路中段上左键选定（Shift+左键可合并相邻节点或连续路段）";
+                        : "将鼠标移到路口/环岛或道路中段上左键选定（Shift+左键可联合合并路口与相邻路段）";
+                return;
+            }
+
+            // Hybrid Shift-promote: active entry is a Road Segment and user Shift-clicks an adjacent junction node!
+            if (shift && ActiveEntry != null && ActiveEntry.Workspace.IsRoadSegment && ActiveEntry.Edges.Count > 0)
+            {
+                var hybridCol = new Color(0.85f, 0.35f, 1.0f, 0.94f);
+                float3 np = transitionNode
+                    ? new float3(transCenter.X, transCenter.Y, transCenter.Z)
+                    : EntityManager.GetComponentData<Node>(node).m_Position;
+                DrawRingOverlay(overlay, np + new float3(0, 0.22f, 0), 8.0f, hybridCol, 0.38f);
+                for (int i = 0; i < ActiveEntry.Edges.Count; i++)
+                    DrawEdgeOutlineOverlay(overlay, ActiveEntry.Edges[i], hybridCol, 0.36f);
+                StatusHint = $"Shift+左键将此路口并入当前 {ActiveEntry.Edges.Count} 段道路形成联合编辑区";
+                if (click)
+                {
+                    var render = JunctionRenderSystem.Instance;
+                    var nextNodes = new List<Entity> { node };
+                    if (render != null && render.ExpandHybridForEntry(ActiveEntry, nextNodes, ActiveEntry.Edges))
+                    {
+                        ActiveKey = ActiveEntry.Key;
+                        StatusHint = $"已合并为联合区域（1 路口 + {ActiveEntry.Edges.Count} 段道路）— 右键或点「完成扩选」开始跨区画线";
+                        UiRevision++;
+                    }
+                }
                 return;
             }
 
@@ -1046,10 +1107,20 @@ namespace JunctionMarkings
                     ? "检测到原版单节点环岛 — 左键选定"
                     : transitionNode
                         ? $"检测到变宽/拉伸过渡节点（跨度 {transSpan:0.0}m）— 左键选定（支持曲边连线与导流填充）"
-                        : "检测到路口节点 — 左键选定（Shift+左键合并相邻节点）";
+                        : "检测到路口节点 — 左键选定（点右上「+扩选」可 Shift+左键合并相邻路段）";
 
             if (click)
             {
+                if (shift && ActiveEntry != null && !ActiveEntry.Workspace.IsRoadSegment && ActiveEntry.Edges.Count > 0)
+                {
+                    if (JunctionRenderSystem.Instance?.ExpandHybridForEntry(ActiveEntry, cluster, ActiveEntry.Edges) == true)
+                    {
+                        ActiveKey = ActiveEntry.Key;
+                        StatusHint = $"已更新联合区域（{ActiveEntry.Nodes.Count} 路口 + {ActiveEntry.Edges.Count} 段道路）";
+                        UiRevision++;
+                    }
+                    return;
+                }
                 var entry = JunctionRenderSystem.Instance?.GetOrCreateForNodes(cluster);
                 if (entry != null)
                 {
@@ -1058,7 +1129,7 @@ namespace JunctionMarkings
                     SelectedRuleId = "";
                     SelectedFillerId = "";
                     SelectedSymbolId = "";
-                    // Stay on Overview (PickJunction) so user inspects contour & chooses whether to hide vanilla lines or pick a tool
+                    if (!shift) Mode = EditMode.ConnectLine;
                     StatusHint = $"已选定路口（{entry.Workspace.Arms.Count} 条接入道路，{entry.Workspace.Anchors.Count} 个锚点）";
                     UiRevision++;
                 }
@@ -1086,6 +1157,25 @@ namespace JunctionMarkings
                 overlay.DrawLine(color, new Line3.Segment(prev, cur), width);
                 prev = cur;
             }
+        }
+
+        private static void RemoveEmptyStandaloneEdgeEntry(JunctionRenderSystem render, Entity edge, string keepKey)
+        {
+            string doomed = null;
+            foreach (var kv in render.Entries)
+            {
+                var e = kv.Value;
+                if (e == null || e.Key == keepKey || e.Workspace == null || !e.Workspace.IsRoadSegment) continue;
+                if (e.Edges.Count == 1 && e.Edges[0] == edge &&
+                    e.Workspace.Fillers.Count == 0 && e.Workspace.Symbols.Count == 0 &&
+                    !e.Workspace.Curves.Exists(c => !c.IsBoundary || c.Rules.Count > 0))
+                {
+                    doomed = e.Key;
+                    break;
+                }
+            }
+            if (!string.IsNullOrEmpty(doomed))
+                render.RemoveEntry(doomed);
         }
 
         private List<Entity> BuildModifiedCluster(List<Entity> existing, Entity toggleEntity)
@@ -1247,7 +1337,7 @@ namespace JunctionMarkings
                 PushUndo(entry);
                 picked = new JunctionAnchor
                 {
-                    Id = $"cp_{m_Seq++}",
+                    Id = NextId(ws, "cp"),
                     Kind = AnchorKind.CurvePoint,
                     ArmIndex = -1,
                     HostCurveId = hostCurve.Id,
@@ -1263,7 +1353,7 @@ namespace JunctionMarkings
                 float y = entry.Surface != null ? entry.Surface.SampleY(cursor.X, cursor.Z, cursor.Y) : cursor.Y;
                 picked = new JunctionAnchor
                 {
-                    Id = $"fp_{m_Seq++}",
+                    Id = NextId(ws, "fp"),
                     Kind = AnchorKind.FreePoint,
                     ArmIndex = -1,
                     Position = new Vec3(cursor.X, y, cursor.Z),
@@ -1305,7 +1395,7 @@ namespace JunctionMarkings
             {
                 existingSame.IsStraight = makeStraight;
                 if (existingSame.Rules.Count == 0)
-                    existingSame.Rules.Add(new CurveRule { Id = $"r_{m_Seq++}", FromT = ActiveRuleFromT, ToT = ActiveRuleToT, Style = drawStyle });
+                    existingSame.Rules.Add(new CurveRule { Id = NextId(ws, "r"), FromT = ActiveRuleFromT, ToT = ActiveRuleToT, Style = drawStyle });
                 else
                 {
                     existingSame.Rules[0].FromT = ActiveRuleFromT;
@@ -1318,14 +1408,14 @@ namespace JunctionMarkings
             {
                 var curve = new MarkingCurve
                 {
-                    Id = $"c_{m_Seq++}",
+                    Id = NextId(ws, "c"),
                     StartAnchorId = m_PendingStartAnchorId,
                     EndAnchorId = picked.Id,
                     IsStraight = makeStraight
                 };
                 curve.Rules.Add(new CurveRule
                 {
-                    Id = $"r_{m_Seq++}",
+                    Id = NextId(ws, "r"),
                     FromT = ActiveRuleFromT,
                     ToT = ActiveRuleToT,
                     Style = drawStyle
@@ -1340,6 +1430,7 @@ namespace JunctionMarkings
             SelectedStrokeCurveIds.Add(committed.Id);
             AutoSelectedJustDrawn = true;
             m_PendingStartAnchorId = null;
+            NotifyStyleCommitted(drawStyle);
             JunctionRenderSystem.Instance.MarkDirty(entry.Key);
             UiRevision++;
         }
@@ -1477,26 +1568,26 @@ namespace JunctionMarkings
                         string idA = startAnchor != null ? startAnchor.Id : null;
                         if (string.IsNullOrEmpty(idA))
                         {
-                            var fa = new JunctionAnchor { Id = $"fp_{m_Seq++}", Kind = AnchorKind.FreePoint, ArmIndex = -1, Position = pA, DefaultPosition = pA };
+                            var fa = new JunctionAnchor { Id = NextId(ws, "fp"), Kind = AnchorKind.FreePoint, ArmIndex = -1, Position = pA, DefaultPosition = pA };
                             ws.Anchors.Add(fa);
                             idA = fa.Id;
                         }
                         string idB = hovered != null ? hovered.Id : null;
                         if (string.IsNullOrEmpty(idB))
                         {
-                            var fb = new JunctionAnchor { Id = $"fp_{m_Seq++}", Kind = AnchorKind.FreePoint, ArmIndex = -1, Position = pB, DefaultPosition = pB };
+                            var fb = new JunctionAnchor { Id = NextId(ws, "fp"), Kind = AnchorKind.FreePoint, ArmIndex = -1, Position = pB, DefaultPosition = pB };
                             ws.Anchors.Add(fb);
                             idB = fb.Id;
                         }
 
                         var curve = new MarkingCurve
                         {
-                            Id = $"c_{m_Seq++}",
+                            Id = NextId(ws, "c"),
                             StartAnchorId = idA,
                             EndAnchorId = idB,
                             IsStraight = true
                         };
-                        curve.Rules.Add(new CurveRule { Id = $"r_{m_Seq++}", FromT = 0f, ToT = 1f, Style = drawStyle });
+                        curve.Rules.Add(new CurveRule { Id = NextId(ws, "r"), FromT = 0f, ToT = 1f, Style = drawStyle });
                         ws.Curves.Add(curve);
                         SelectedCurveId = curve.Id;
                         SelectedRuleId = curve.Rules[0].Id;
@@ -1505,6 +1596,7 @@ namespace JunctionMarkings
                         AutoSelectedJustDrawn = true;
                         m_CorridorStartEdge = Entity.Null;
                         m_CorridorStartAnchorId = null;
+                        NotifyStyleCommitted(drawStyle);
                         JunctionRenderSystem.Instance.MarkDirty(entry.Key);
                         UiRevision++;
                     }
@@ -1562,14 +1654,14 @@ namespace JunctionMarkings
                     PushUndo(entry);
                     var curve = new MarkingCurve
                     {
-                        Id = $"c_{m_Seq++}",
+                        Id = NextId(ws, "c"),
                         StartAnchorId = startAnchor.Id,
                         EndAnchorId = hovered.Id,
                         IsStraight = false,
                         UseFixedGeometry = true,
                         Geometry = smoothTrans
                     };
-                    curve.Rules.Add(new CurveRule { Id = $"r_{m_Seq++}", FromT = 0f, ToT = 1f, Style = drawStyle });
+                    curve.Rules.Add(new CurveRule { Id = NextId(ws, "r"), FromT = 0f, ToT = 1f, Style = drawStyle });
                     ws.Curves.Add(curve);
                     SelectedCurveId = curve.Id;
                     SelectedRuleId = curve.Rules[0].Id;
@@ -1578,6 +1670,7 @@ namespace JunctionMarkings
                     AutoSelectedJustDrawn = true;
                     m_CorridorStartEdge = Entity.Null;
                     m_CorridorStartAnchorId = null;
+                    NotifyStyleCommitted(drawStyle);
                     JunctionRenderSystem.Instance.MarkDirty(entry.Key);
                     UiRevision++;
                 }
@@ -1620,7 +1713,7 @@ namespace JunctionMarkings
 
             PushUndo(entry);
             SelectedStrokeCurveIds.Clear();
-            string strokeGroupId = $"sg_{m_Seq++}";
+            string strokeGroupId = NextId(ws, "sg");
             LineStyle baseStyle = ActiveLineStyle.Clone();
             if (baseStyle.Kind == LineStyleKind.None) baseStyle.Kind = LineStyleKind.Solid;
 
@@ -1633,14 +1726,14 @@ namespace JunctionMarkings
 
                 var curve = new MarkingCurve
                 {
-                    Id = $"c_{m_Seq++}",
+                    Id = NextId(ws, "c"),
                     UseFixedGeometry = true,
                     StrokeGroupId = strokeGroupId,
                     Geometry = step.FullCurve
                 };
                 curve.Rules.Add(new CurveRule
                 {
-                    Id = $"r_{m_Seq++}",
+                    Id = NextId(ws, "r"),
                     FromT = step.FromT,
                     ToT = step.ToT,
                     Style = segStyle
@@ -1663,6 +1756,7 @@ namespace JunctionMarkings
 
             m_CorridorStartEdge = Entity.Null;
             m_CorridorStartAnchorId = null;
+            NotifyStyleCommitted(baseStyle);
             JunctionRenderSystem.Instance.MarkDirty(entry.Key);
             UiRevision++;
             return true;
@@ -1675,6 +1769,7 @@ namespace JunctionMarkings
 
             JunctionRenderSystem.JunctionEntry bestEntry = null;
             MarkingCurve bestCurve = null;
+            CurveRule bestRule = null;
             float bestDist = float.MaxValue;
 
             foreach (var je in render.Entries.Values)
@@ -1688,22 +1783,38 @@ namespace JunctionMarkings
                 {
                     MarkingCurve c = jws.Curves[i];
                     if (c.IsBoundary || c.Rules.Count == 0) continue;
-                    LineStyle st = c.Rules[0].Style;
-                    float pickRadius = IsFullLaneStyle(st.Kind) || st.Kind == LineStyleKind.ShutoShoulderHatch
-                        ? Math.Max(1.6f, st.CrosswalkLength * 0.55f)
-                        : 1.65f;
-                    if (!c.Geometry.ControlBoundsXZ().Contains(cursor.XZ, pickRadius + 1.5f))
-                        continue;
 
-                    float t = c.Geometry.ClosestT(cursor.XZ, 24);
-                    Vec3 pt = c.Geometry.Evaluate(t);
-                    if (Math.Abs(pt.Y - cursor.Y) > 5.5f) continue;
-                    float d = Vec2.Distance(pt.XZ, cursor.XZ);
-                    if (d <= pickRadius && d < bestDist)
+                    for (int ri = 0; ri < c.Rules.Count; ri++)
                     {
-                        bestDist = d;
-                        bestEntry = je;
-                        bestCurve = c;
+                        CurveRule rule = c.Rules[ri];
+                        LineStyle st = rule?.Style;
+                        if (st == null || st.Kind == LineStyleKind.None) continue;
+
+                        PlanarTopology.ResolveRuleBounds(c, rule, je.Intersections, out float rt0, out float rt1);
+                        if (rt1 - rt0 < 1e-4f) continue;
+
+                        float pickRadius = IsFullLaneStyle(st.Kind) || st.Kind == LineStyleKind.ShutoShoulderHatch
+                            ? Math.Max(1.6f, Math.Max(st.CrosswalkLength, st.EndLaneWidth) * 0.55f)
+                            : Math.Max(1.65f, st.Width * 0.65f + 0.8f);
+                        float boundPad = pickRadius + Math.Abs(st.LateralOffset) + 1.5f;
+                        if (!c.Geometry.ControlBoundsXZ().Contains(cursor.XZ, boundPad))
+                            continue;
+
+                        CubicBezier rendered = c.Geometry.SubCurve(rt0, rt1);
+                        if (Math.Abs(st.LateralOffset) > 1e-4f)
+                            rendered = LineMeshGenerator.OffsetBezierLateral(rendered, st.LateralOffset);
+
+                        float t = rendered.ClosestT(cursor.XZ, 24);
+                        Vec3 pt = rendered.Evaluate(t);
+                        if (Math.Abs(pt.Y - cursor.Y) > 5.5f) continue;
+                        float d = Vec2.Distance(pt.XZ, cursor.XZ);
+                        if (d <= pickRadius && d < bestDist)
+                        {
+                            bestDist = d;
+                            bestEntry = je;
+                            bestCurve = c;
+                            bestRule = rule;
+                        }
                     }
                 }
             }
@@ -1718,12 +1829,13 @@ namespace JunctionMarkings
                     MarkingCurve sc = bestEntry.Workspace.Curves[i];
                     if (sc == bestCurve || (!string.IsNullOrEmpty(gid) && sc.StrokeGroupId == gid))
                     {
-                        DrawDirect3DBezierOverlay(overlay, sc.Geometry, 0f, hlCol, 0.24f);
+                        DrawCurveRenderedHighlight(overlay, bestEntry, sc, hlCol, 0.24f, direct3D: true);
                         segCount++;
                     }
                 }
 
-                string kindLabel = bestCurve.Rules.Count > 0 ? LineKindLabel(bestCurve.Rules[0].Style.Kind) : "标线";
+                LineStyle bestSt = bestRule?.Style ?? JunctionWorkspace.ResolvePrimaryRule(bestCurve, null)?.Style;
+                string kindLabel = bestSt != null ? LineKindLabel(bestSt.Kind) : "标线";
                 StatusHint = segCount > 1
                     ? $"检测到连续标线组（{segCount} 段）— 左键直接选中编辑或按 Delete 删除（右键退出点选）"
                     : $"检测到已画标线 ({kindLabel}) — 左键直接选中编辑或按 Delete 删除（右键退出点选）";
@@ -1731,6 +1843,14 @@ namespace JunctionMarkings
                 if (click)
                 {
                     SelectJunctionAndCurve(bestEntry.Key, bestCurve.Id);
+                    if (bestRule != null && !string.IsNullOrEmpty(bestRule.Id))
+                    {
+                        SelectedRuleId = bestRule.Id;
+                        if (bestRule.Style != null)
+                            ActiveLineStyle = bestRule.Style.Clone();
+                        ActiveRuleFromT = bestRule.FromT;
+                        ActiveRuleToT = bestRule.ToT;
+                    }
                     StatusHint = segCount > 1
                         ? $"已点选连续标线组（{segCount} 段）— 直接调左侧滑块修改或按 Delete 删除"
                         : "已点选该标线 — 直接调左侧滑块修改或按 Delete 删除";
@@ -1740,6 +1860,109 @@ namespace JunctionMarkings
             else
             {
                 StatusHint = "点选标线模式：将鼠标悬停在路面上任意已画标线/彩带上左键直接选中（右键退出点选）";
+            }
+        }
+
+        private static void DrawCurveSelectionBracket(
+            OverlayRenderSystem.Buffer overlay,
+            JunctionRenderSystem.JunctionEntry entry,
+            MarkingCurve curve,
+            Color color,
+            float zs)
+        {
+            if (curve == null) return;
+            float railW = Math.Max(0.038f, 0.085f * zs);
+            float margin = Math.Max(0.14f, 0.22f * zs);
+            float ringR = Math.Max(0.18f, 0.36f * zs);
+            float ringW = Math.Max(0.035f, 0.075f * zs);
+            Color endCol = new Color(0.35f, 1.0f, 1.0f, 0.98f);
+
+            bool drewAny = false;
+            for (int r = 0; r < curve.Rules.Count; r++)
+            {
+                CurveRule rule = curve.Rules[r];
+                if (rule?.Style == null || rule.Style.Kind == LineStyleKind.None) continue;
+                PlanarTopology.ResolveRuleBounds(curve, rule, entry.Intersections, out float t0, out float t1);
+                if (t1 - t0 < 1e-4f) continue;
+
+                CubicBezier sub = curve.Geometry.SubCurve(t0, t1);
+                LineStyle st = rule.Style;
+                var spec = LineMeshGenerator.ComputePreviewSpec(st, autoLaneWidth: 3.2f);
+                float leftStart, leftEnd, rightStart, rightEnd;
+                if (spec.HasSideRails && spec.HasSecondRail)
+                {
+                    leftStart = Math.Min(spec.Rail1StartOff, spec.Rail2StartOff) - margin;
+                    rightStart = Math.Max(spec.Rail1StartOff, spec.Rail2StartOff) + margin;
+                    leftEnd = Math.Min(spec.Rail1EndOff, spec.Rail2EndOff) - margin;
+                    rightEnd = Math.Max(spec.Rail1EndOff, spec.Rail2EndOff) + margin;
+                }
+                else if (spec.HasSideRails)
+                {
+                    leftStart = Math.Min(spec.CenterStartOff, spec.Rail1StartOff) - margin;
+                    rightStart = Math.Max(spec.CenterStartOff, spec.Rail1StartOff) + margin;
+                    leftEnd = Math.Min(spec.CenterEndOff, spec.Rail1EndOff) - margin;
+                    rightEnd = Math.Max(spec.CenterEndOff, spec.Rail1EndOff) + margin;
+                }
+                else
+                {
+                    float halfW = Math.Max(0.08f, spec.CenterStrokeWidth * 0.5f);
+                    leftStart = spec.CenterStartOff - halfW - margin;
+                    rightStart = spec.CenterStartOff + halfW + margin;
+                    leftEnd = spec.CenterEndOff - halfW - margin;
+                    rightEnd = spec.CenterEndOff + halfW + margin;
+                }
+
+                // Draw two crisp outer cyan rails hugging the outside of the paint (never hiding paint color/width!)
+                DrawSurfaceTaperedOverlay(overlay, entry.Surface, sub, leftStart, leftEnd, color, railW);
+                DrawSurfaceTaperedOverlay(overlay, entry.Surface, sub, rightStart, rightEnd, color, railW);
+
+                // Draw end caps + bright start/end halos so endpoints & trim positions are unmistakable
+                Vec2 r0 = sub.TangentXZ(0f).Right();
+                Vec2 r1 = sub.TangentXZ(1f).Right();
+                Vec3 aL = new Vec3(sub.A.X + r0.X * leftStart, sub.A.Y, sub.A.Z + r0.Z * leftStart);
+                Vec3 aR = new Vec3(sub.A.X + r0.X * rightStart, sub.A.Y, sub.A.Z + r0.Z * rightStart);
+                Vec3 dL = new Vec3(sub.D.X + r1.X * leftEnd, sub.D.Y, sub.D.Z + r1.Z * leftEnd);
+                Vec3 dR = new Vec3(sub.D.X + r1.X * rightEnd, sub.D.Y, sub.D.Z + r1.Z * rightEnd);
+                overlay.DrawLine(endCol, new Line3.Segment(ToSurfaceF3(entry.Surface, aL, 0.07f), ToSurfaceF3(entry.Surface, aR, 0.07f)), railW * 1.15f);
+                overlay.DrawLine(endCol, new Line3.Segment(ToSurfaceF3(entry.Surface, dL, 0.07f), ToSurfaceF3(entry.Surface, dR, 0.07f)), railW * 1.15f);
+
+                Vec3 aMid = new Vec3(sub.A.X + r0.X * spec.CenterStartOff, sub.A.Y, sub.A.Z + r0.Z * spec.CenterStartOff);
+                Vec3 dMid = new Vec3(sub.D.X + r1.X * spec.CenterEndOff, sub.D.Y, sub.D.Z + r1.Z * spec.CenterEndOff);
+                DrawRingOverlay(overlay, ToSurfaceF3(entry.Surface, aMid, 0.075f), ringR, endCol, ringW);
+                DrawRingOverlay(overlay, ToSurfaceF3(entry.Surface, dMid, 0.075f), ringR, endCol, ringW);
+                drewAny = true;
+            }
+            if (!drewAny)
+                DrawBezierOverlay(overlay, entry.Surface, curve.Geometry, color, railW);
+        }
+
+        private static void DrawCurveRenderedHighlight(
+            OverlayRenderSystem.Buffer overlay,
+            JunctionRenderSystem.JunctionEntry entry,
+            MarkingCurve curve,
+            Color color,
+            float width,
+            bool direct3D)
+        {
+            if (curve == null) return;
+            bool drewAny = false;
+            for (int r = 0; r < curve.Rules.Count; r++)
+            {
+                CurveRule rule = curve.Rules[r];
+                if (rule?.Style == null || rule.Style.Kind == LineStyleKind.None) continue;
+                PlanarTopology.ResolveRuleBounds(curve, rule, entry.Intersections, out float t0, out float t1);
+                if (t1 - t0 < 1e-4f) continue;
+                CubicBezier sub = curve.Geometry.SubCurve(t0, t1);
+                if (Math.Abs(rule.Style.LateralOffset) > 1e-4f)
+                    sub = LineMeshGenerator.OffsetBezierLateral(sub, rule.Style.LateralOffset);
+                if (direct3D) DrawDirect3DBezierOverlay(overlay, sub, 0f, color, width);
+                else DrawBezierOverlay(overlay, entry.Surface, sub, color, width);
+                drewAny = true;
+            }
+            if (!drewAny)
+            {
+                if (direct3D) DrawDirect3DBezierOverlay(overlay, curve.Geometry, 0f, color, width);
+                else DrawBezierOverlay(overlay, entry.Surface, curve.Geometry, color, width);
             }
         }
 
@@ -1853,7 +2076,7 @@ namespace JunctionMarkings
             detachedFromId = existing.Id;
             var detached = new JunctionAnchor
             {
-                Id = $"fp_{m_Seq++}",
+                Id = NextId(ws, "fp"),
                 Kind = AnchorKind.FreePoint,
                 ArmIndex = -1,
                 Position = existing.Position,
@@ -1883,10 +2106,7 @@ namespace JunctionMarkings
             {
                 selected = ws.Curves.Find(c => !c.IsBoundary);
                 if (selected != null)
-                {
-                    SelectedCurveId = selected.Id;
-                    UiRevision++;
-                }
+                    SelectCurve(selected.Id, toggleIfSame: false);
             }
 
             bool altHeld = Input.GetKey(KeyCode.LeftAlt) || Input.GetKey(KeyCode.RightAlt);
@@ -2101,9 +2321,7 @@ namespace JunctionMarkings
                 // 5. Click another user curve to select it
                 if (TryFindNearestCurvePoint(ws, cursor.XZ, 1.8f, out MarkingCurve hitCurve, out _) && !hitCurve.IsBoundary)
                 {
-                    SelectedCurveId = hitCurve.Id;
-                    SelectedRuleId = hitCurve.Rules.Count > 0 ? hitCurve.Rules[0].Id : "";
-                    UiRevision++;
+                    SelectCurve(hitCurve.Id, toggleIfSame: false);
                 }
             }
 
@@ -2453,7 +2671,7 @@ namespace JunctionMarkings
                     if (click)
                     {
                         PushUndo(entry);
-                        if (PlanarTopology.BreakCurveRuleAt(curve, entry.Intersections, hitT, () => $"r_{m_Seq++}"))
+                        if (PlanarTopology.BreakCurveRuleAt(curve, entry.Intersections, hitT, () => NextId(ws, "r")))
                         {
                             JunctionRenderSystem.Instance.MarkDirty(entry.Key);
                             StatusHint = "已在该处打断标线，现在左键单击任意一侧即可切断删除";
@@ -2476,7 +2694,7 @@ namespace JunctionMarkings
                     ws, entry.Intersections, curve,
                     s0.T, s0.OtherCurveId, s0.HitIndex,
                     s1.T, s1.OtherCurveId, s1.HitIndex,
-                    () => $"r_{m_Seq++}",
+                    () => NextId(ws, "r"),
                     out bool removedCurve,
                     out bool keptForFiller))
                 {
@@ -2512,13 +2730,13 @@ namespace JunctionMarkings
                 curve, entry.Intersections,
                 s0.T, s0.OtherCurveId, s0.HitIndex,
                 s1.T, s1.OtherCurveId, s1.HitIndex,
-                () => $"r_{m_Seq++}");
+                () => NextId(ws, "r"));
 
             if (ActiveLineStyle.Kind != LineStyleKind.None)
             {
                 var added = new CurveRule
                 {
-                    Id = $"r_{m_Seq++}",
+                    Id = NextId(ws, "r"),
                     FromCurveId = s0.OtherCurveId, FromHitIndex = s0.HitIndex, FromT = s0.T,
                     ToCurveId = s1.OtherCurveId, ToHitIndex = s1.HitIndex, ToT = s1.T,
                     Style = ActiveLineStyle.Clone()
@@ -2701,7 +2919,7 @@ namespace JunctionMarkings
             }
 
             PushUndo(entry);
-            AreaFiller filler = hoveredExisting ?? new AreaFiller { Id = $"fill_{m_Seq++}" };
+            AreaFiller filler = hoveredExisting ?? new AreaFiller { Id = NextId(ws, "fill") };
             filler.Kind = ActiveFillerKind;
             filler.Color = ActiveFillerColor;
             filler.BorderColor = ActiveFillerBorderColor;
@@ -2854,7 +3072,7 @@ namespace JunctionMarkings
             PushUndo(entry);
             var sym = new MarkingSymbol
             {
-                Id = $"sym_{m_Seq++}",
+                Id = NextId(ws, "sym"),
                 Kind = ActiveSymbolKind,
                 Color = ActiveSymbolColor,
                 Text = ActiveSymbolText,
@@ -3007,11 +3225,123 @@ namespace JunctionMarkings
                     overlay.DrawLine(bndCol, new Line3.Segment(pts[k], pts[k + 1]), bndW);
             }
 
-            if (!string.IsNullOrEmpty(SelectedCurveId) && Mode != EditMode.ConnectLine && Mode != EditMode.BendHandle)
+            if (!string.IsNullOrEmpty(SelectedCurveId) && Mode != EditMode.BendHandle)
             {
                 MarkingCurve sel = ws.FindCurve(SelectedCurveId);
                 if (sel != null && !sel.IsBoundary)
-                    DrawBezierOverlay(overlay, entry.Surface, sel.Geometry, new Color(0.2f, 1f, 0.55f, 0.85f), Math.Max(0.03f, 0.10f * zs));
+                {
+                    var selCol = new Color(0.16f, 0.92f, 1.0f, 0.92f);
+                    if (!string.IsNullOrEmpty(sel.StrokeGroupId))
+                    {
+                        for (int k = 0; k < ws.Curves.Count; k++)
+                        {
+                            if (!ws.Curves[k].IsBoundary && ws.Curves[k].StrokeGroupId == sel.StrokeGroupId)
+                                DrawCurveSelectionBracket(overlay, entry, ws.Curves[k], selCol, zs);
+                        }
+                    }
+                    else
+                    {
+                        DrawCurveSelectionBracket(overlay, entry, sel, selCol, zs);
+                    }
+                }
+            }
+
+            // Show crisp cyan selection boundary for active AreaFiller or MarkingSymbol too
+            if (Mode == EditMode.FillFace && !string.IsNullOrEmpty(SelectedFillerId))
+            {
+                AreaFiller sf = ws.Fillers.Find(f => f.Id == SelectedFillerId);
+                if (sf != null)
+                {
+                    List<Vec2> poly = PlanarTopology.ResolveFillerPolygon(sf, ws, entry.Faces);
+                    var selCol = new Color(0.16f, 0.92f, 1.0f, 0.92f);
+                    float fw = Math.Max(0.06f, 0.16f * zs);
+                    if (poly.Count >= 2)
+                    {
+                        float y0 = entry.Surface != null ? entry.Surface.SampleY(poly[0].X, poly[0].Z, ws.Center.Y) : ws.Center.Y;
+                        float3 prevP = new float3(poly[0].X, y0 + 0.08f, poly[0].Z);
+                        float3 firstP = prevP;
+                        for (int i = 1; i < poly.Count; i++)
+                        {
+                            float yi = entry.Surface != null ? entry.Surface.SampleY(poly[i].X, poly[i].Z, ws.Center.Y) : ws.Center.Y;
+                            float3 curP = new float3(poly[i].X, yi + 0.08f, poly[i].Z);
+                            overlay.DrawLine(selCol, new Line3.Segment(prevP, curP), fw);
+                            prevP = curP;
+                        }
+                        overlay.DrawLine(selCol, new Line3.Segment(prevP, firstP), fw);
+                    }
+                }
+            }
+            if (Mode == EditMode.PlaceSymbol && !string.IsNullOrEmpty(SelectedSymbolId))
+            {
+                MarkingSymbol ss = ws.Symbols.Find(s => s.Id == SelectedSymbolId);
+                if (ss != null)
+                {
+                    var selCol = new Color(0.16f, 0.92f, 1.0f, 0.92f);
+                    float3 sp = ToSurfaceF3(entry.Surface, ss.Position, 0.085f);
+                    float sr = Math.Max(0.70f, Math.Max(ss.Width, ss.Length) * 0.45f);
+                    DrawRingOverlay(overlay, sp, sr, selCol, Math.Max(0.05f, 0.13f * zs));
+                }
+            }
+
+            // Highlight list-hovered curve / filler / symbol in vivid gold on the 3D road (IMT hover-to-identify!)
+            if (!string.IsNullOrEmpty(HoveredUiItemId))
+            {
+                var goldCol = new Color(1.0f, 0.80f, 0.12f, 1.0f);
+                if (HoveredUiItemKind == "curve")
+                {
+                    MarkingCurve hc = ws.FindCurve(HoveredUiItemId);
+                    if (hc != null && !hc.IsBoundary)
+                    {
+                        float hw = Math.Max(0.10f, 0.26f * zs);
+                        if (!string.IsNullOrEmpty(hc.StrokeGroupId))
+                        {
+                            for (int k = 0; k < ws.Curves.Count; k++)
+                            {
+                                if (!ws.Curves[k].IsBoundary && ws.Curves[k].StrokeGroupId == hc.StrokeGroupId)
+                                    DrawCurveRenderedHighlight(overlay, entry, ws.Curves[k], goldCol, hw, direct3D: false);
+                            }
+                        }
+                        else
+                        {
+                            DrawCurveRenderedHighlight(overlay, entry, hc, goldCol, hw, direct3D: false);
+                            DrawRingOverlay(overlay, ToSurfaceF3(entry.Surface, hc.Geometry.A, 0.08f), Math.Max(0.16f, 0.42f * zs), goldCol, Math.Max(0.03f, 0.08f * zs));
+                            DrawRingOverlay(overlay, ToSurfaceF3(entry.Surface, hc.Geometry.D, 0.08f), Math.Max(0.16f, 0.42f * zs), goldCol, Math.Max(0.03f, 0.08f * zs));
+                        }
+                    }
+                }
+                else if (HoveredUiItemKind == "filler")
+                {
+                    AreaFiller hf = ws.Fillers.Find(f => f.Id == HoveredUiItemId);
+                    if (hf != null)
+                    {
+                        List<Vec2> poly = PlanarTopology.ResolveFillerPolygon(hf, ws, entry.Faces);
+                        float fw = Math.Max(0.08f, 0.26f * zs);
+                        if (poly.Count >= 2)
+                        {
+                            float y0 = entry.Surface != null ? entry.Surface.SampleY(poly[0].X, poly[0].Z, ws.Center.Y) : ws.Center.Y;
+                            float3 prevP = new float3(poly[0].X, y0 + 0.08f, poly[0].Z);
+                            float3 firstP = prevP;
+                            for (int i = 1; i < poly.Count; i++)
+                            {
+                                float yi = entry.Surface != null ? entry.Surface.SampleY(poly[i].X, poly[i].Z, ws.Center.Y) : ws.Center.Y;
+                                float3 curP = new float3(poly[i].X, yi + 0.08f, poly[i].Z);
+                                overlay.DrawLine(goldCol, new Line3.Segment(prevP, curP), fw);
+                                prevP = curP;
+                            }
+                            overlay.DrawLine(goldCol, new Line3.Segment(prevP, firstP), fw);
+                        }
+                    }
+                }
+                else if (HoveredUiItemKind == "symbol")
+                {
+                    MarkingSymbol hs = ws.Symbols.Find(s => s.Id == HoveredUiItemId);
+                    if (hs != null)
+                    {
+                        float3 sp = ToSurfaceF3(entry.Surface, hs.Position, 0.09f);
+                        float sr = Math.Max(0.75f, Math.Max(hs.Width, hs.Length) * 0.45f);
+                        DrawRingOverlay(overlay, sp, sr, goldCol, Math.Max(0.06f, 0.16f * zs));
+                    }
+                }
             }
 
             // 2. Pre-projected, frustum- and distance-culled zoom-adaptive hollow anchor rings

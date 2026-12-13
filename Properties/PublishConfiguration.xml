@@ -29,11 +29,15 @@ A standalone, **100% cosmetic** road, junction, and roundabout marking studio fo
   <Screenshot Value="Assets/Cover/TrafficMarkingPainter_Showcase.jpg" />
   <Tag Value="Code Mod" />
   <ForumLink Value="https://forum.paradoxplaza.com/forum/threads/traffic-marking-painter-support-bug-reports-feedback.1955202/" />
-  <ModVersion Value="0.2.5" />
+  <ModVersion Value="0.3.0" />
   <GameVersion Value="1.*" />
-  <ChangeLog>- Real-Time Brush Preview Width, Taper &amp; Offset: Continuous road corridor painting, 1-click lane hover preview, and anchor-to-anchor previews now dynamically reflect live lane width, tapered start-to-end widths across multi-segment curves, lateral offset, double-line gap, line width, and shoulder flip side in real time.
-- Multi-Segment Lateral Offset Consistency: Fixed continuous multi-segment strokes with lateral offset (without end-width taper) so segment directions stay consistently aligned on commit.
-- 实时画笔预览同步面板参数：连续跟线涂装、一键车道悬停与常规两点连线的 3D 预览线现已实时反映车道铺装宽度、跨多段起止渐变宽度、横向位置偏移、双线间距、单条线宽与斜纹路肩翻转方向，调滑块即刻所见即所得。
-- 多段跟线横向偏移一致性修复：修复跨多段连续涂装仅设置横向偏移（未设终点渐变宽）时落笔方向偶发不一致的问题。</ChangeLog>
+  <ChangeLog>- IMT-Style Compact 4-Tab Studio UI: Slimmer 468rem panel with a pinned searchable junction switcher, 4 workspace tabs (Lines / Fills / Symbols / Manage), top element lists with paint color dots &amp; 3D golden hover highlight, non-occluding 3D cyan selection frame with auto-scroll list sync, prominent collapsible Fine-Tune drawer that auto-lifts on expand, persistent Recent Styles (last 8 tuned presets), and crisp vector icons.
+- Hybrid Junction + Road Shift-Merge Selection: Click "+ Expand" then Shift+Left-Click adjacent road segments or junctions to merge them into one unified workspace for seamless cross-seam lines and continuous DCEL gore fills (saved cleanly in external JSON).
+- Duplicate ID Prevention, Legacy Save Auto-Healing &amp; Multi-Rule Slider Sync: Fixed session counter restarts causing duplicate curve IDs (which could select the wrong line or disrupt gore faces), auto-heals existing saves on load without data loss, and updates all CAD-trimmed rules together when adjusting sliders.
+- Redesigned High-Contrast Highway Gore Toolbar Icon &amp; Persistent One-Time v0.3.0 Changelog Notice (saved to ModsSettings/JunctionMarkings/ui_prefs.json).
+- IMT 风格紧凑 4 工作台界面重构：面板瘦身至 468rem，新增顶部可搜索路口切换栏、4 大工作台横栏（标线 / 填充 / 字标 / 骨架存档）、本路口列表置顶带漆色圆点 + 3D 路面悬停金光高亮、不遮挡漆面的 3D 青色选中外框与列表自动滚动、醒目可折叠「精细微调参数」（展开自动上抬 + 持久化「最近使用」8 组参数一键复用）及全矢量图标。
+- 路口 + 相邻路段 Shift 联合扩选：点顶部「+ 扩选」后按住 Shift+左键可将路口与相邻路段/匝道合并为统一工作区，跨接缝一笔连续画线与导流岛整体闭合填充，外置存档完整持久化。
+- 根治重开游戏曲线 ID 冲突与多规则滑块同步：彻底修复重开游戏后新画标线偶发 ID 撞车导致点选错线或导流网格扩张的底层问题，读档自动无损修复历史存档重复 ID，并修复 CAD 剪切多规则曲线调滑块同步生效。
+- 全新高辨识度高速分流导流带工具栏图标 + 仅弹一次的 v0.3.0 感谢与更新公告（持久化记录于 ModsSettings/JunctionMarkings/ui_prefs.json）。</ChangeLog>
   <ExternalLink Type="github" Url="https://github.com/ddh109383-web/Traffic-Marking-Painter" />
 </Publish>

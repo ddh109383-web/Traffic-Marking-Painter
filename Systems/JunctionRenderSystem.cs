@@ -100,23 +100,37 @@ namespace JunctionMarkings
 
         internal JunctionEntry GetOrCreateForNodes(IReadOnlyList<Entity> nodes, bool buildImmediately = true)
         {
-            if (nodes == null || nodes.Count == 0) return null;
+            return GetOrCreateForHybrid(nodes, null, buildImmediately);
+        }
 
-            // Check if any existing entry already owns the primary node
+        internal JunctionEntry GetOrCreateForHybrid(IReadOnlyList<Entity> nodes, IReadOnlyList<Entity> edges, bool buildImmediately = true)
+        {
+            if (nodes == null || nodes.Count == 0) return null;
+            int edgeCount = edges?.Count ?? 0;
+
+            // Check if any existing entry already owns the exact same node+edge set
             foreach (JunctionEntry existing in m_Entries.Values)
             {
-                if (existing.Nodes.Count == nodes.Count)
+                if (existing.Nodes.Count == nodes.Count && existing.Edges.Count == edgeCount &&
+                    existing.Workspace != null && !existing.Workspace.IsRoadSegment)
                 {
                     bool same = true;
                     for (int i = 0; i < nodes.Count; i++)
                     {
                         if (!existing.Nodes.Contains(nodes[i])) { same = false; break; }
                     }
+                    if (same && edgeCount > 0)
+                    {
+                        for (int i = 0; i < edgeCount; i++)
+                        {
+                            if (!existing.Edges.Contains(edges[i])) { same = false; break; }
+                        }
+                    }
                     if (same) return existing;
                 }
             }
 
-            if (!JunctionExtractor.Extract(EntityManager, nodes, out JunctionWorkspace ws, out SurfaceField surface))
+            if (!JunctionExtractor.Extract(EntityManager, nodes, edges, out JunctionWorkspace ws, out SurfaceField surface))
                 return null;
 
             if (m_Entries.TryGetValue(ws.Key, out JunctionEntry byKey))
@@ -131,11 +145,60 @@ namespace JunctionMarkings
                 TouchOrder = ++m_TouchSeq
             };
             entry.Nodes.AddRange(nodes);
+            if (edgeCount > 0)
+                entry.Edges.AddRange(edges);
             m_Entries[ws.Key] = entry;
             if (buildImmediately)
                 RebuildEntryNow(entry);
             Revision++;
             return entry;
+        }
+
+        /// <summary>
+        /// Converts or expands an existing junction/hybrid/road entry into a unified Hybrid (Node(s) + Edge(s)) workspace
+        /// while preserving existing markings, fillers, symbols, custom name, and anchor calibrations.
+        /// </summary>
+        internal bool ExpandHybridForEntry(JunctionEntry entry, IReadOnlyList<Entity> nextNodes, IReadOnlyList<Entity> nextEdges)
+        {
+            if (entry == null || entry.Workspace == null || nextNodes == null || nextNodes.Count == 0)
+                return false;
+
+            string oldKey = entry.Key;
+            SavedJunctionDto snap = JunctionStoreCodec.Export(entry.Workspace);
+            if (!JunctionExtractor.Extract(EntityManager, nextNodes, nextEdges, out JunctionWorkspace freshWs, out SurfaceField freshSurf))
+                return false;
+            JunctionStoreCodec.ApplyToWorkspace(snap, freshWs);
+
+            if (!string.IsNullOrEmpty(freshWs.Key) && freshWs.Key != oldKey && !m_Entries.ContainsKey(freshWs.Key))
+            {
+                m_Entries.Remove(oldKey);
+                entry.Key = freshWs.Key;
+                m_Entries[entry.Key] = entry;
+            }
+            else
+            {
+                freshWs.Key = oldKey;
+            }
+
+            entry.Nodes.Clear();
+            entry.Nodes.AddRange(nextNodes);
+            entry.Edges.Clear();
+            if (nextEdges != null)
+            {
+                for (int i = 0; i < nextEdges.Count; i++)
+                {
+                    if (nextEdges[i] != Entity.Null && !entry.Edges.Contains(nextEdges[i]))
+                        entry.Edges.Add(nextEdges[i]);
+                }
+            }
+            entry.Workspace = freshWs;
+            entry.Surface = freshSurf;
+            entry.Dirty = true;
+            entry.OverlayCacheDirty = true;
+            entry.CachedAutoLabel = null;
+            entry.TouchOrder = ++m_TouchSeq;
+            Revision++;
+            return true;
         }
 
         internal JunctionEntry GetOrCreateForEdges(IReadOnlyList<Entity> edges, bool buildImmediately = true)
@@ -208,7 +271,7 @@ namespace JunctionMarkings
             SavedJunctionDto snap = JunctionStoreCodec.Export(entry.Workspace);
             bool ok = entry.Workspace != null && entry.Workspace.IsRoadSegment
                 ? JunctionExtractor.ExtractEdges(EntityManager, entry.Edges, out JunctionWorkspace freshWs, out SurfaceField freshSurf)
-                : JunctionExtractor.Extract(EntityManager, entry.Nodes, out freshWs, out freshSurf);
+                : JunctionExtractor.Extract(EntityManager, entry.Nodes, entry.Edges, out freshWs, out freshSurf);
             if (!ok)
                 return;
             JunctionStoreCodec.ApplyToWorkspace(snap, freshWs);

@@ -40,6 +40,10 @@ namespace JunctionMarkings.Tests
             TestDoubleLineSubAnchorsAndAlignment();
             TestSaveGuardProtectionAndUnmatchedPreservation();
             TestLiveStylePreviewSpecAndTaper();
+            TestHybridJunctionEdgeSerializationAndKey();
+            TestApplyStyleToMultiRuleAndEmptyRuleId();
+            TestUniqueIdAllocationAndDuplicateSaveHealing();
+            TestRecentStyleHistory();
 
             Console.WriteLine($"=== Summary: {s_Passed} passed, {s_Failed} failed ===");
             return s_Failed == 0 ? 0 : 1;
@@ -1053,6 +1057,165 @@ namespace JunctionMarkings.Tests
             var tPts = LineMeshGenerator.SampleTaperedOffsetCurve(straight, 1.0f, 2.5f, 2.0f, 0.05f);
             Check(tPts.Count >= 3 && Math.Abs(tPts[0].X - 1.0f) < 1e-3f && Math.Abs(tPts[tPts.Count - 1].X - 2.5f) < 1e-3f,
                 $"SampleTaperedOffsetCurve smoothly tapers endpoints ({tPts[0].X:0.00}m -> {tPts[tPts.Count - 1].X:0.00}m)");
+        }
+
+        private static void TestHybridJunctionEdgeSerializationAndKey()
+        {
+            // Verify Hybrid (Node + attached Edge(s)) generates deterministic H_ key, exports NodeCentersXYZ + EdgeCentersXYZ,
+            // and allows a cross-seam gore polygon to close seamlessly when interior mouth boundary is omitted!
+            var ws = new JunctionWorkspace
+            {
+                Center = new Vec3(10, 12, 20),
+                Radius = 35f,
+                IsHybridCluster = true,
+                IsRoadSegment = false
+            };
+            ws.NodeCenters.Add(new Vec3(10, 12, 20));
+            ws.SegmentCenters.Add(new Vec3(6, 12, 34));
+            ws.SegmentCenters.Add(new Vec3(14, 12, 34));
+            ws.Key = JunctionStoreCodec.BuildKey(ws.Center, 5, isCluster: false, isRoadSegment: false, isHybrid: true);
+            Check(ws.Key.StartsWith("H_", StringComparison.Ordinal),
+                $"Hybrid workspace uses distinct H_ key prefix ({ws.Key})");
+
+            SavedJunctionDto dto = JunctionStoreCodec.Export(ws);
+            Check(dto.IsHybridCluster && dto.NodeCentersXYZ.Count == 3 && dto.EdgeCentersXYZ.Count == 6,
+                $"Hybrid export preserves NodeCentersXYZ(3) & EdgeCentersXYZ(6) (hybrid={dto.IsHybridCluster}, nodes={dto.NodeCentersXYZ.Count}, edges={dto.EdgeCentersXYZ.Count})");
+
+            // Cross-seam gore test: bottom chord at Z=0 (node), top left/right lines meet at apex (0, 22) inside attached edge with NO blocking seam chord at Z=15!
+            var crossWs = new JunctionWorkspace { Key = "H_test", Center = Vec3.Zero, Radius = 30f, IsHybridCluster = true };
+            crossWs.Curves.Add(new MarkingCurve { Id = "mouth_bot", IsBoundary = true, IsStraight = true, Geometry = CubicBezier.Straight(new Vec3(-4, 12, 0), new Vec3(4, 12, 0)) });
+            var cL = new MarkingCurve { Id = "c_l", Geometry = CubicBezier.Straight(new Vec3(-4, 12, 0), new Vec3(0, 12, 22)) };
+            var cR = new MarkingCurve { Id = "c_r", Geometry = CubicBezier.Straight(new Vec3(4, 12, 0), new Vec3(0, 12, 22)) };
+            cL.Rules.Add(new CurveRule { Id = "r1", Style = new LineStyle { Kind = LineStyleKind.Solid } });
+            cR.Rules.Add(new CurveRule { Id = "r2", Style = new LineStyle { Kind = LineStyleKind.Solid } });
+            crossWs.Curves.Add(cL);
+            crossWs.Curves.Add(cR);
+
+            var hits = PlanarTopology.FindAllIntersections(crossWs.Curves);
+            var faces = PlanarTopology.ExtractEnclosedFaces(crossWs.Curves, hits);
+            EnclosedFace unifiedGore = PlanarTopology.PickFaceAt(faces, new Vec2(0f, 10f));
+            Check(faces.Count == 1 && unifiedGore != null && Math.Abs(unifiedGore.Area - 88f) < 1.5f,
+                $"Cross-seam hybrid gore forms 1 unified enclosed face spanning node + edge (faces={faces.Count}, area={unifiedGore?.Area ?? 0f:0.0} m^2)");
+        }
+
+        private static void TestApplyStyleToMultiRuleAndEmptyRuleId()
+        {
+            var ws = new JunctionWorkspace { Key = "test_style_apply", Center = Vec3.Zero, Radius = 40f };
+            // 1. CAD-trimmed multi-rule curve (stub Rules[0] + 2 visible segments Rules[1], Rules[2]) with EMPTY SelectedRuleId
+            var multi = new MarkingCurve { Id = "c_multi", UseFixedGeometry = true, Geometry = CubicBezier.Straight(new Vec3(0, 0, 0), new Vec3(0, 0, 30)) };
+            multi.Rules.Add(new CurveRule { Id = "r_stub", FromT = 0.00f, ToT = 0.02f, Style = new LineStyle { Kind = LineStyleKind.Solid, Width = 0.20f } });
+            multi.Rules.Add(new CurveRule { Id = "r_mid", FromT = 0.25f, ToT = 0.55f, Style = new LineStyle { Kind = LineStyleKind.Solid, Width = 0.20f } });
+            multi.Rules.Add(new CurveRule { Id = "r_tail", FromT = 0.70f, ToT = 1.00f, Style = new LineStyle { Kind = LineStyleKind.Solid, Width = 0.20f } });
+            ws.Curves.Add(multi);
+
+            string ruleId = ""; // Simulate desynced empty SelectedRuleId (e.g. after entering BendHandle)
+            var updated = new LineStyle { Kind = LineStyleKind.Solid, Width = 0.60f, LateralOffset = 2.90f };
+            bool ok = ws.ApplyStyleToSelection("c_multi", ref ruleId, null, singleRuleOnly: false, updated);
+            Check(ok && ruleId == "r_stub" &&
+                  Math.Abs(multi.Rules[0].Style.Width - 0.60f) < 1e-4f &&
+                  Math.Abs(multi.Rules[1].Style.Width - 0.60f) < 1e-4f &&
+                  Math.Abs(multi.Rules[2].Style.LateralOffset - 2.90f) < 1e-4f,
+                $"ApplyStyleToSelection repairs empty RuleId and updates all 3 CAD-trimmed rules (ruleId={ruleId}, r2.W={multi.Rules[1].Style.Width:0.00}, r3.Off={multi.Rules[2].Style.LateralOffset:0.00})");
+
+            // 2. Explicit RuleSegment mode (singleRuleOnly=true) only modifies the targeted rule
+            string midId = "r_mid";
+            var dashed = new LineStyle { Kind = LineStyleKind.Dashed, Width = 0.30f, LateralOffset = 0f };
+            bool okSingle = ws.ApplyStyleToSelection("c_multi", ref midId, null, singleRuleOnly: true, dashed);
+            Check(okSingle &&
+                  multi.Rules[1].Style.Kind == LineStyleKind.Dashed &&
+                  multi.Rules[0].Style.Kind == LineStyleKind.Solid &&
+                  multi.Rules[2].Style.Kind == LineStyleKind.Solid,
+                "RuleSegment singleRuleOnly updates only the targeted sub-rule without clobbering siblings");
+
+            // 3. Multi-segment StrokeGroup with multi-rule segments updates all rules across all segments
+            var sgA = new MarkingCurve { Id = "c_sgA", StrokeGroupId = "sg_1", UseFixedGeometry = true, Geometry = CubicBezier.Straight(new Vec3(0, 0, 0), new Vec3(0, 0, 15)) };
+            sgA.Rules.Add(new CurveRule { Id = "r_a1", FromT = 0f, ToT = 0.4f, Style = new LineStyle { Kind = LineStyleKind.Solid, Width = 0.16f } });
+            sgA.Rules.Add(new CurveRule { Id = "r_a2", FromT = 0.6f, ToT = 1f, Style = new LineStyle { Kind = LineStyleKind.Solid, Width = 0.16f } });
+            var sgB = new MarkingCurve { Id = "c_sgB", StrokeGroupId = "sg_1", UseFixedGeometry = true, Geometry = CubicBezier.Straight(new Vec3(0, 0, 15), new Vec3(0, 0, 30)) };
+            sgB.Rules.Add(new CurveRule { Id = "r_b1", FromT = 0f, ToT = 1f, Style = new LineStyle { Kind = LineStyleKind.Solid, Width = 0.16f } });
+            ws.Curves.Add(sgA);
+            ws.Curves.Add(sgB);
+
+            string sgRuleId = "stale_id";
+            var wideSg = new LineStyle { Kind = LineStyleKind.Solid, Width = 0.45f, LateralOffset = 1.25f };
+            bool okSg = ws.ApplyStyleToSelection("c_sgA", ref sgRuleId, new[] { "c_sgA", "c_sgB" }, singleRuleOnly: false, wideSg);
+            Check(okSg && sgRuleId == "r_a1" &&
+                  Math.Abs(sgA.Rules[1].Style.Width - 0.45f) < 1e-4f &&
+                  Math.Abs(sgB.Rules[0].Style.LateralOffset - 1.25f) < 1e-4f,
+                $"StrokeGroup ApplyStyleToSelection updates all multi-rule segments despite stale RuleId (a2.W={sgA.Rules[1].Style.Width:0.00}, b1.Off={sgB.Rules[0].Style.LateralOffset:0.00})");
+        }
+
+        private static void TestUniqueIdAllocationAndDuplicateSaveHealing()
+        {
+            // 1. After reloading a saved junction containing c_1..c_5 & r_2..r_6, AllocateId with seq=1 must NEVER collide!
+            var ws = new JunctionWorkspace { Key = "test_id_alloc", Center = Vec3.Zero, Radius = 30f };
+            for (int i = 1; i <= 5; i += 2)
+            {
+                var c = new MarkingCurve { Id = $"c_{i}", UseFixedGeometry = true, Geometry = CubicBezier.Straight(new Vec3(i, 0, 0), new Vec3(i, 0, 10)) };
+                c.Rules.Add(new CurveRule { Id = $"r_{i + 1}", Style = new LineStyle { Kind = LineStyleKind.Solid } });
+                ws.Curves.Add(c);
+            }
+            int restartedSeq = 1;
+            string newCurveId = ws.AllocateId("c", ref restartedSeq);
+            string newRuleId = ws.AllocateId("r", ref restartedSeq);
+            Check(!ws.IsIdUsed(newCurveId) && !ws.IsIdUsed(newRuleId) && newCurveId != "c_1" && newCurveId != "c_3" && newCurveId != "c_5",
+                $"AllocateId with restarted seq=1 skips all loaded IDs ({newCurveId}, {newRuleId})");
+
+            // 2. Simulate an already-corrupted legacy save with duplicate c_5 + r_6 IDs alongside an existing gore filler!
+            var legacy = new JunctionWorkspace { Key = "test_dup_heal", Center = Vec3.Zero, Radius = 30f };
+            legacy.Curves.Add(new MarkingCurve { Id = "mouth_top", IsBoundary = true, IsStraight = true, Geometry = CubicBezier.Straight(new Vec3(-6, 0, 20), new Vec3(6, 0, 20)) });
+            var goreLeft = new MarkingCurve { Id = "c_5", UseFixedGeometry = true, Geometry = CubicBezier.Straight(new Vec3(0, 0, 0), new Vec3(-3, 0, 20)) };
+            goreLeft.Rules.Add(new CurveRule { Id = "r_6", Style = new LineStyle { Kind = LineStyleKind.Solid, Width = 0.20f } });
+            var goreRight = new MarkingCurve { Id = "c_7", UseFixedGeometry = true, Geometry = CubicBezier.Straight(new Vec3(0, 0, 0), new Vec3(3, 0, 20)) };
+            goreRight.Rules.Add(new CurveRule { Id = "r_8", Style = new LineStyle { Kind = LineStyleKind.Solid, Width = 0.20f } });
+            // Duplicate c_5 / r_6 drawn in a later session on the left lane!
+            var outerLeft = new MarkingCurve { Id = "c_5", UseFixedGeometry = true, Geometry = CubicBezier.Straight(new Vec3(0, 0, 0), new Vec3(-6, 0, 20)) };
+            outerLeft.Rules.Add(new CurveRule { Id = "r_6", Style = new LineStyle { Kind = LineStyleKind.Solid, Width = 0.20f } });
+            legacy.Curves.Add(goreLeft);
+            legacy.Curves.Add(goreRight);
+            legacy.Curves.Add(outerLeft);
+
+            // Round-trip through SavedJunctionDto -> ApplyToWorkspace must automatically heal duplicate IDs!
+            SavedJunctionDto snap = JunctionStoreCodec.Export(legacy);
+            var live = new JunctionWorkspace { Key = "test_dup_heal", Center = Vec3.Zero, Radius = 30f };
+            live.Curves.Add(new MarkingCurve { Id = "mouth_top", IsBoundary = true, IsStraight = true, Geometry = CubicBezier.Straight(new Vec3(-6, 0, 20), new Vec3(6, 0, 20)) });
+            JunctionStoreCodec.ApplyToWorkspace(snap, live);
+
+            var userCurves = live.Curves.FindAll(c => !c.IsBoundary);
+            Check(userCurves.Count == 3 &&
+                  userCurves[0].Id == "c_5" &&
+                  userCurves[2].Id != "c_5" &&
+                  userCurves[0].Rules[0].Id != userCurves[2].Rules[0].Id,
+                $"ApplyToWorkspace auto-heals duplicate Curve/Rule IDs while preserving first c_5 (healed={userCurves[2].Id}/{userCurves[2].Rules[0].Id})");
+
+            // After healing, DCEL keeps the narrow original gore (area=60 m^2) intact and does NOT explode into the left lane!
+            var hits = PlanarTopology.FindAllIntersections(live.Curves);
+            var faces = PlanarTopology.ExtractEnclosedFaces(live.Curves, hits);
+            EnclosedFace goreFace = PlanarTopology.PickFaceAt(faces, new Vec2(0f, 14f));
+            Check(goreFace != null && Math.Abs(goreFace.Area - 60f) < 1.5f,
+                $"Healed duplicate-ID workspace preserves exact narrow gore face without expanding (area={goreFace?.Area ?? 0f:0.0} m^2)");
+        }
+
+        private static void TestRecentStyleHistory()
+        {
+            var hist = new List<LineStyle>();
+            // 1. Rapid slider drag coalescing on same curve/kind updates slot #0 instead of spamming
+            RecentStyleHistory.Record(hist, new LineStyle { Kind = LineStyleKind.Dashed, Width = 0.16f, DashLength = 2.0f }, coalesceTop: false);
+            RecentStyleHistory.Record(hist, new LineStyle { Kind = LineStyleKind.Dashed, Width = 0.19f, DashLength = 3.2f, GapLength = 3.5f }, coalesceTop: true);
+            Check(hist.Count == 1 && Math.Abs(hist[0].Width - 0.19f) < 1e-4f && Math.Abs(hist[0].DashLength - 3.2f) < 1e-4f,
+                $"RecentStyleHistory coalesces slider drag on same kind (count={hist.Count}, w={hist[0].Width:0.00}, dash={hist[0].DashLength:0.0})");
+
+            // 2. Distinct presets stack newest-first up to 8 without duplicates
+            for (int i = 0; i < 10; i++)
+                RecentStyleHistory.Record(hist, new LineStyle { Kind = LineStyleKind.Solid, Width = 0.10f + i * 0.04f }, coalesceTop: false);
+            Check(hist.Count == RecentStyleHistory.DefaultMaxItems && Math.Abs(hist[0].Width - 0.46f) < 1e-4f,
+                $"RecentStyleHistory caps at {RecentStyleHistory.DefaultMaxItems} newest-first (count={hist.Count}, topW={hist[0].Width:0.00})");
+
+            // 3. Reusing an older entry promotes it to #0 without duplicating
+            LineStyle older = hist[hist.Count - 1].Clone();
+            RecentStyleHistory.Record(hist, older, coalesceTop: false);
+            Check(hist.Count == RecentStyleHistory.DefaultMaxItems && Math.Abs(hist[0].Width - older.Width) < 1e-4f,
+                $"Reusing older preset promotes to #0 without duplicating (count={hist.Count}, topW={hist[0].Width:0.00})");
         }
     }
 }

@@ -27,9 +27,11 @@ namespace JunctionMarkings.Geo
         public bool IsVanillaRoundabout;
         public bool IsMultiNodeCluster;
         public bool IsRoadSegment;
+        public bool IsHybridCluster;
         public bool HideVanillaLines = false;
         public bool HideVanillaArrows = false;
         public List<float> ArmAnglesDeg = new List<float>();
+        public List<float> NodeCentersXYZ = new List<float>();
         public List<float> EdgeCentersXYZ = new List<float>();
 
         public List<SavedAnchorDto> CustomAnchors = new List<SavedAnchorDto>();
@@ -127,11 +129,11 @@ namespace JunctionMarkings.Geo
         public const float MaxMatchDistance = 6.0f;
 
         /// <summary>Deterministic key based on rounded 0.25m centroid + arm/edge count.</summary>
-        public static string BuildKey(Vec3 center, int armCount, bool isCluster, bool isRoadSegment = false)
+        public static string BuildKey(Vec3 center, int armCount, bool isCluster, bool isRoadSegment = false, bool isHybrid = false)
         {
             int qx = (int)Math.Round(center.X * 4f);
             int qz = (int)Math.Round(center.Z * 4f);
-            string prefix = isRoadSegment ? "E" : (isCluster ? "C" : "N");
+            string prefix = isHybrid ? "H" : (isRoadSegment ? "E" : (isCluster ? "C" : "N"));
             return string.Format(CultureInfo.InvariantCulture, "{0}_{1}_{2}_{3}", prefix, qx, qz, armCount);
         }
 
@@ -148,6 +150,7 @@ namespace JunctionMarkings.Geo
                 IsVanillaRoundabout = ws.IsVanillaRoundabout,
                 IsMultiNodeCluster = ws.IsMultiNodeCluster,
                 IsRoadSegment = ws.IsRoadSegment,
+                IsHybridCluster = ws.IsHybridCluster,
                 HideVanillaLines = ws.HideVanillaLines,
                 HideVanillaArrows = ws.HideVanillaArrows
             };
@@ -155,6 +158,13 @@ namespace JunctionMarkings.Geo
             foreach (ArmInfo arm in ws.Arms)
                 dto.ArmAnglesDeg.Add((float)(Math.Atan2(arm.InwardDir.Z, arm.InwardDir.X) * 180.0 / Math.PI));
             dto.ArmAnglesDeg.Sort();
+
+            foreach (Vec3 nc in ws.NodeCenters)
+            {
+                dto.NodeCentersXYZ.Add(nc.X);
+                dto.NodeCentersXYZ.Add(nc.Y);
+                dto.NodeCentersXYZ.Add(nc.Z);
+            }
 
             foreach (Vec3 sc in ws.SegmentCenters)
             {
@@ -355,6 +365,7 @@ namespace JunctionMarkings.Geo
                 });
             }
 
+            live.RepairDuplicateIds();
             live.RebuildCurveGeometries();
         }
 
@@ -384,9 +395,11 @@ namespace JunctionMarkings.Geo
             return posScore * 0.5f + armScore * 0.5f;
         }
 
+        private static int s_FallbackRuleSeq;
+
         private static CurveRule ToRule(SavedRuleDto sr) => new CurveRule
         {
-            Id = sr.Id,
+            Id = !string.IsNullOrEmpty(sr.Id) ? sr.Id : $"r_ld_{++s_FallbackRuleSeq}",
             FromCurveId = sr.FromCurveId, FromHitIndex = sr.FromHitIndex, FromT = sr.FromT,
             ToCurveId = sr.ToCurveId, ToHitIndex = sr.ToHitIndex, ToT = sr.ToT,
             Style = sr.Style != null ? sr.Style.Clone() : new LineStyle()

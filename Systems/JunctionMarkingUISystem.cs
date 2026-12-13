@@ -1,12 +1,16 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using Colossal.Entities;
 using Colossal.UI.Binding;
+using Game;
 using Game.Net;
+using Game.SceneFlow;
 using Game.UI;
 using JunctionMarkings.Geo;
 using Newtonsoft.Json;
 using Unity.Entities;
+using UnityEngine;
 using UnityEngine.Scripting;
 
 namespace JunctionMarkings
@@ -24,6 +28,90 @@ namespace JunctionMarkings
         private string m_Toast = "";
         private int m_SeenToolRev = -1;
         private int m_SeenRenderRev = -1;
+        private string m_SeenWelcomeVersion = "";
+        private bool m_WasInGame;
+        private readonly List<LineStyle> m_RecentStyles = new List<LineStyle>();
+        private string m_LastTunedCurveId = "";
+        private float m_LastTunedRealtime = -999f;
+        private bool m_PrefsDirty;
+        private float m_PrefsFlushAt;
+        private bool m_HookedToolCommit;
+
+        private static string PrefsFilePath =>
+            Path.Combine(Application.persistentDataPath, "ModsSettings", Mod.kModName, "ui_prefs.json");
+
+        private void LoadUiPrefs()
+        {
+            try
+            {
+                string path = PrefsFilePath;
+                if (File.Exists(path))
+                {
+                    var dto = JsonConvert.DeserializeObject<UiPrefsDto>(File.ReadAllText(path));
+                    if (dto != null)
+                    {
+                        m_SeenWelcomeVersion = dto.SeenWelcomeVersion ?? "";
+                        m_RecentStyles.Clear();
+                        if (dto.RecentStyles != null)
+                        {
+                            for (int i = 0; i < dto.RecentStyles.Count && m_RecentStyles.Count < RecentStyleHistory.DefaultMaxItems; i++)
+                            {
+                                var st = dto.RecentStyles[i];
+                                if (st != null && st.Kind != LineStyleKind.None)
+                                    m_RecentStyles.Add(st.Clone());
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private void SaveUiPrefs()
+        {
+            try
+            {
+                m_PrefsDirty = false;
+                string path = PrefsFilePath;
+                string dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                var dto = new UiPrefsDto
+                {
+                    SeenWelcomeVersion = m_SeenWelcomeVersion,
+                    RecentStyles = new List<LineStyle>(m_RecentStyles)
+                };
+                string tmp = path + ".tmp";
+                File.WriteAllText(tmp, JsonConvert.SerializeObject(dto));
+                if (File.Exists(path)) File.Delete(path);
+                File.Move(tmp, path);
+            }
+            catch { }
+        }
+
+        private void RecordRecentStyle(LineStyle style, string targetCurveId, bool fromCommit)
+        {
+            if (style == null || style.Kind == LineStyleKind.None) return;
+            float now = UnityEngine.Time.realtimeSinceStartup;
+            bool coalesce = !fromCommit &&
+                            string.Equals(targetCurveId ?? "", m_LastTunedCurveId, StringComparison.Ordinal) &&
+                            (now - m_LastTunedRealtime) < 4.0f;
+            RecentStyleHistory.Record(m_RecentStyles, style, coalesce);
+            m_LastTunedCurveId = targetCurveId ?? "";
+            m_LastTunedRealtime = fromCommit ? -999f : now;
+            if (fromCommit)
+                SaveUiPrefs();
+            else
+            {
+                m_PrefsDirty = true;
+                m_PrefsFlushAt = now + 1.2f;
+            }
+        }
+
+        private void OnToolStyleCommitted(LineStyle style)
+        {
+            RecordRecentStyle(style, JunctionMarkingTool.Instance?.SelectedCurveId ?? "", fromCommit: true);
+            PublishNow();
+        }
 
         [Preserve]
         protected override void OnCreate()
@@ -33,8 +121,61 @@ namespace JunctionMarkings
             m_State = new ValueBinding<string>("JunctionMarkings", "state", "{}");
             AddBinding(m_State);
             L.Refresh(true);
+            LoadUiPrefs();
             m_Strings = new ValueBinding<string>("JunctionMarkings", "strings", L.UiJson());
             AddBinding(m_Strings);
+
+            AddBinding(new TriggerBinding("JunctionMarkings", "dismissWelcome", () =>
+            {
+                m_SeenWelcomeVersion = Mod.kVersion;
+                SaveUiPrefs();
+                PublishNow();
+            }));
+
+            AddBinding(new TriggerBinding<int>("JunctionMarkings", "applyRecentStyle", idx =>
+            {
+                var tool = JunctionMarkingTool.Instance;
+                if (tool == null || idx < 0 || idx >= m_RecentStyles.Count) return;
+                LineStyle s = m_RecentStyles[idx].Clone();
+                tool.ActiveLineStyle = s;
+                var entry = tool.ActiveEntry;
+                if (entry != null && !string.IsNullOrEmpty(tool.SelectedCurveId))
+                {
+                    MarkingCurve c = entry.Workspace.FindCurve(tool.SelectedCurveId);
+                    CurveRule r = JunctionWorkspace.ResolvePrimaryRule(c, tool.SelectedRuleId);
+                    if (r != null)
+                    {
+                        if (tool.AutoSelectedJustDrawn && r.Style != null && r.Style.Kind != s.Kind)
+                        {
+                            tool.SelectedCurveId = "";
+                            tool.SelectedRuleId = "";
+                            tool.SelectedStrokeCurveIds.Clear();
+                            tool.AutoSelectedJustDrawn = false;
+                        }
+                        else
+                        {
+                            string resolvedRuleId = tool.SelectedRuleId;
+                            if (entry.Workspace.ApplyStyleToSelection(tool.SelectedCurveId, ref resolvedRuleId, tool.SelectedStrokeCurveIds, tool.Mode == EditMode.RuleSegment, s))
+                            {
+                                tool.SelectedRuleId = resolvedRuleId;
+                                JunctionRenderSystem.Instance.MarkDirty(entry.Key);
+                            }
+                        }
+                    }
+                }
+                RecentStyleHistory.Record(m_RecentStyles, s, coalesceTop: false);
+                SaveUiPrefs();
+                m_Toast = "已套用最近使用的标线参数";
+                PublishNow();
+            }));
+
+            AddBinding(new TriggerBinding("JunctionMarkings", "clearRecentStyles", () =>
+            {
+                m_RecentStyles.Clear();
+                SaveUiPrefs();
+                m_Toast = "已清空最近使用记录";
+                PublishNow();
+            }));
 
             AddBinding(new TriggerBinding("JunctionMarkings", "exportLangTemplate", () =>
             {
@@ -152,6 +293,23 @@ namespace JunctionMarkings
                 tool.ShowDoubleLineAnchors = show;
                 m_Toast = show ? "已开启双黄线左右锚点常显" : "双黄线左右锚点已设为拉近/靠近自动显现";
                 PublishNow();
+            }));
+
+            AddBinding(new TriggerBinding<string>("JunctionMarkings", "setHoverItem", json =>
+            {
+                var tool = JunctionMarkingTool.Instance;
+                if (tool == null) return;
+                try
+                {
+                    var req = JsonConvert.DeserializeObject<HoverItemDto>(json);
+                    tool.HoveredUiItemKind = req?.Kind ?? "";
+                    tool.HoveredUiItemId = req?.Id ?? "";
+                }
+                catch
+                {
+                    tool.HoveredUiItemKind = "";
+                    tool.HoveredUiItemId = "";
+                }
             }));
 
             AddBinding(new TriggerBinding<string>("JunctionMarkings", "alignCurveEndpoint", json =>
@@ -501,13 +659,13 @@ namespace JunctionMarkings
                     //   auto-detach so switching brush to draw the NEXT line never overwrites the previous line!
                     // - Otherwise (tweaking width/gap/color/flip/trim, or explicitly selected in list), update live!
                     var entry = tool.ActiveEntry;
-                    if (entry != null && !string.IsNullOrEmpty(tool.SelectedCurveId) && !string.IsNullOrEmpty(tool.SelectedRuleId))
+                    if (entry != null && !string.IsNullOrEmpty(tool.SelectedCurveId))
                     {
                         MarkingCurve c = entry.Workspace.FindCurve(tool.SelectedCurveId);
-                        CurveRule r = c?.Rules.Find(x => x.Id == tool.SelectedRuleId);
+                        CurveRule r = JunctionWorkspace.ResolvePrimaryRule(c, tool.SelectedRuleId);
                         if (r != null)
                         {
-                            if (tool.AutoSelectedJustDrawn && r.Style.Kind != s.Kind)
+                            if (tool.AutoSelectedJustDrawn && r.Style != null && r.Style.Kind != s.Kind)
                             {
                                 tool.SelectedCurveId = "";
                                 tool.SelectedRuleId = "";
@@ -516,14 +674,22 @@ namespace JunctionMarkings
                             }
                             else
                             {
-                                if (tool.SelectedStrokeCurveIds.Count > 1)
-                                    JunctionMarkingTool.ApplyStyleToStrokeGroup(entry.Workspace, tool.SelectedStrokeCurveIds, s);
-                                else
-                                    r.Style = s.Clone();
-                                JunctionRenderSystem.Instance.MarkDirty(entry.Key);
+                                string resolvedRuleId = tool.SelectedRuleId;
+                                bool singleRuleOnly = tool.Mode == EditMode.RuleSegment;
+                                if (entry.Workspace.ApplyStyleToSelection(
+                                        tool.SelectedCurveId,
+                                        ref resolvedRuleId,
+                                        tool.SelectedStrokeCurveIds,
+                                        singleRuleOnly,
+                                        s))
+                                {
+                                    tool.SelectedRuleId = resolvedRuleId;
+                                    JunctionRenderSystem.Instance.MarkDirty(entry.Key);
+                                }
                             }
                         }
                     }
+                    RecordRecentStyle(s, tool.SelectedCurveId, fromCommit: false);
                     PublishNow();
                 }
                 catch { }
@@ -730,7 +896,19 @@ namespace JunctionMarkings
             var render = JunctionRenderSystem.Instance;
             if (tool == null || render == null) return;
 
-            if (tool.UiRevision != m_SeenToolRev || render.Revision != m_SeenRenderRev)
+            if (!m_HookedToolCommit)
+            {
+                tool.StyleCommitted += OnToolStyleCommitted;
+                m_HookedToolCommit = true;
+            }
+            if (m_PrefsDirty && UnityEngine.Time.realtimeSinceStartup >= m_PrefsFlushAt)
+                SaveUiPrefs();
+
+            bool inGame = GameManager.instance != null && GameManager.instance.gameMode == GameMode.Game;
+            bool modeChanged = inGame != m_WasInGame;
+            m_WasInGame = inGame;
+
+            if (modeChanged || tool.UiRevision != m_SeenToolRev || render.Revision != m_SeenRenderRev)
             {
                 m_SeenToolRev = tool.UiRevision;
                 m_SeenRenderRev = render.Revision;
@@ -789,6 +967,7 @@ namespace JunctionMarkings
                         jws.IsVanillaRoundabout,
                         jws.IsMultiNodeCluster,
                         jws.IsRoadSegment,
+                        jws.IsHybridCluster,
                         NodeCount = je.Nodes.Count,
                         EdgeCount = je.Edges.Count,
                         ArmCount = jws.Arms.Count,
@@ -830,8 +1009,11 @@ namespace JunctionMarkings
                 }
             }
 
+            bool inGame = GameManager.instance != null && GameManager.instance.gameMode == GameMode.Game;
             var payload = new
             {
+                Version = Mod.kVersion,
+                ShowWelcome = inGame && !string.Equals(m_SeenWelcomeVersion, Mod.kVersion, StringComparison.Ordinal),
                 Active = tool?.IsActive ?? false,
                 Locale = L.Locale,
                 Mode = (int)(tool?.Mode ?? EditMode.PickJunction),
@@ -847,6 +1029,7 @@ namespace JunctionMarkings
                 IsVanillaRoundabout = ws?.IsVanillaRoundabout ?? false,
                 IsMultiNodeCluster = ws?.IsMultiNodeCluster ?? false,
                 IsRoadSegment = ws?.IsRoadSegment ?? false,
+                IsHybridCluster = ws?.IsHybridCluster ?? false,
                 NodeCount = entry?.Nodes.Count ?? 0,
                 EdgeCount = entry?.Edges.Count ?? 0,
                 LanePathCount = ws?.LanePaths.Count ?? 0,
@@ -882,6 +1065,7 @@ namespace JunctionMarkings
                 CalibratedAnchorCount = ws?.AnchorOffsets.Count ?? 0,
                 SelectedFillerId = tool?.SelectedFillerId ?? "",
                 LineStyle = tool?.ActiveLineStyle,
+                RecentStyles = m_RecentStyles,
                 FillerBrush = tool != null ? new FillerBrushDto
                 {
                     Kind = (int)tool.ActiveFillerKind,
@@ -965,6 +1149,18 @@ namespace JunctionMarkings
             public int Side = 0;
         }
 
+        private sealed class HoverItemDto
+        {
+            public string Kind = "";
+            public string Id = "";
+        }
+
+        private sealed class UiPrefsDto
+        {
+            public string SeenWelcomeVersion = "";
+            public List<LineStyle> RecentStyles = new List<LineStyle>();
+        }
+
         private string ResolveAutoRoadLabel(JunctionRenderSystem.JunctionEntry entry)
         {
             if (entry?.Workspace == null) return "";
@@ -1020,6 +1216,8 @@ namespace JunctionMarkings
             else if (names.Count == 2) resolved = $"{names[0]} × {names[1]}";
             else if (names.Count >= 3) resolved = $"{names[0]} × {names[1]} 等{names.Count}路";
             else resolved = ws.IsVanillaRoundabout ? "原版环岛" : ws.IsMultiNodeCluster ? $"多节点环岛({entry.Nodes.Count})" : "标准路口";
+            if (ws.IsHybridCluster && entry.Edges.Count > 0)
+                resolved = $"{resolved} (+{entry.Edges.Count}段)";
             entry.CachedAutoLabel = resolved;
             return resolved;
         }
@@ -1070,6 +1268,8 @@ namespace JunctionMarkings
                     RuleCount = c.Rules.Count,
                     Kind = firstRule != null ? (int)firstRule.Style.Kind : 1,
                     Color = firstRule != null ? (int)firstRule.Style.Color : 0,
+                    Width = firstRule != null ? firstRule.Style.Width : 0.16f,
+                    CrosswalkLength = firstRule != null ? firstRule.Style.CrosswalkLength : 3.0f,
                     FromT = firstRule != null ? firstRule.FromT : 0f,
                     ToT = firstRule != null ? firstRule.ToT : 1f
                 });

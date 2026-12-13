@@ -251,11 +251,26 @@ namespace JunctionMarkings
             out JunctionWorkspace workspace,
             out SurfaceField surface)
         {
+            return Extract(em, nodes, null, out workspace, out surface);
+        }
+
+        /// <summary>
+        /// Extracts a complete JunctionWorkspace and 3D SurfaceField for one or more junction Nodes,
+        /// optionally combined with adjacent road Edge(s) into one seamless Hybrid workspace!
+        /// </summary>
+        public static bool Extract(
+            EntityManager em,
+            IReadOnlyList<Entity> nodes,
+            IReadOnlyList<Entity> extraEdges,
+            out JunctionWorkspace workspace,
+            out SurfaceField surface)
+        {
             workspace = null;
             surface = null;
             if (nodes == null || nodes.Count == 0) return false;
 
             var nodeSet = new HashSet<Entity>();
+            var orderedNodes = new List<Entity>();
             float3 centerSum = float3.zero;
             bool vanillaRoundabout = false;
             float innerRadius = 0f;
@@ -264,6 +279,7 @@ namespace JunctionMarkings
             {
                 Entity n = nodes[i];
                 if (!IsRoadNode(em, n) || !nodeSet.Add(n)) continue;
+                orderedNodes.Add(n);
                 centerSum += em.GetComponentData<Node>(n).m_Position;
                 if (em.TryGetComponent(n, out Roundabout rb))
                 {
@@ -273,6 +289,19 @@ namespace JunctionMarkings
             }
             if (nodeSet.Count == 0) return false;
 
+            var extraEdgeSet = new HashSet<Entity>();
+            var extraEdgeList = new List<(Entity Edge, float3 Mid)>();
+            if (extraEdges != null)
+            {
+                for (int i = 0; i < extraEdges.Count; i++)
+                {
+                    Entity e = extraEdges[i];
+                    if (!IsLiveRoadEdge(em, e) || !em.TryGetComponent(e, out Curve ec) || !extraEdgeSet.Add(e))
+                        continue;
+                    extraEdgeList.Add((e, MathUtils.Position(ec.m_Bezier, 0.5f)));
+                }
+            }
+
             float3 center = centerSum / nodeSet.Count;
             surface = new SurfaceField(center.y);
             workspace = new JunctionWorkspace
@@ -280,8 +309,13 @@ namespace JunctionMarkings
                 Center = ToV3(center),
                 IsVanillaRoundabout = vanillaRoundabout,
                 IsMultiNodeCluster = nodeSet.Count > 1,
+                IsHybridCluster = extraEdgeList.Count > 0,
                 RoundaboutInnerRadius = innerRadius
             };
+            for (int i = 0; i < orderedNodes.Count; i++)
+                workspace.NodeCenters.Add(ToV3(em.GetComponentData<Node>(orderedNodes[i]).m_Position));
+            for (int i = 0; i < extraEdgeList.Count; i++)
+                workspace.SegmentCenters.Add(ToV3(extraEdgeList[i].Mid));
 
             // Partition connected edges into:
             // - Internal cluster edges (both m_Start and m_End inside nodeSet -> e.g. roundabout ring segments!)
@@ -342,25 +376,90 @@ namespace JunctionMarkings
                 ReadNodeSubLanes(em, n, workspace, isRing: false, surface: surface);
             }
 
-            // 2. Add internal cluster road segments (e.g. ring road of a multi-node roundabout!)
-            foreach (Entity edge in internalEdges)
+            // 2. Add internal cluster road segments (e.g. ring road of a multi-node roundabout!) AND Shift-attached Hybrid road edges!
+            var includedEdges = new HashSet<Entity>(internalEdges);
+            for (int i = 0; i < extraEdgeList.Count; i++)
+                includedEdges.Add(extraEdgeList[i].Edge);
+
+            foreach (Entity edge in includedEdges)
             {
                 AddEdgeGeometryToSurfaceAndBoundaries(em, edge, workspace, surface, ref boundarySeq, ref maxRadius);
-                ReadEdgeSubLanes(em, edge, workspace, isRing: true, includeReferences: false, surface: surface);
+                ReadEdgeSubLanes(em, edge, workspace, isRing: internalEdges.Contains(edge), includeReferences: extraEdgeSet.Contains(edge), surface: surface);
             }
 
-            // 3. Extract exact seam anchors for each external Arm (aligned to vanilla SecondaryNetLane endpoints!)
-            //    and register the adjacent approach half-edge into SurfaceField so setback markings & free triangles
-            //    placed right outside the mouth hug elevated curved bridge decks to 0.0mm!
+            // Stitch intermediate nodes shared by >= 2 attached hybrid edges (e.g. junction + 2 consecutive ramp segments)
+            if (extraEdgeList.Count > 1)
+            {
+                var edgeNodeTouch = new Dictionary<Entity, int>();
+                for (int i = 0; i < extraEdgeList.Count; i++)
+                {
+                    if (!em.TryGetComponent(extraEdgeList[i].Edge, out Edge ends)) continue;
+                    if (ends.m_Start != Entity.Null && !nodeSet.Contains(ends.m_Start))
+                        edgeNodeTouch[ends.m_Start] = edgeNodeTouch.TryGetValue(ends.m_Start, out int c0) ? c0 + 1 : 1;
+                    if (ends.m_End != Entity.Null && !nodeSet.Contains(ends.m_End))
+                        edgeNodeTouch[ends.m_End] = edgeNodeTouch.TryGetValue(ends.m_End, out int c1) ? c1 + 1 : 1;
+                }
+                foreach (var kv in edgeNodeTouch)
+                {
+                    if (kv.Value < 2) continue;
+                    Entity midN = kv.Key;
+                    if (em.TryGetBuffer(midN, true, out DynamicBuffer<ConnectedEdge> conn))
+                    {
+                        for (int k = 0; k < conn.Length; k++)
+                        {
+                            Entity ce = conn[k].m_Edge;
+                            if (!extraEdgeSet.Contains(ce) || !em.TryGetComponent(ce, out Edge ends)) continue;
+                            bool isStart = ends.m_Start == midN;
+                            if (isStart || ends.m_End == midN)
+                                AddNodeGeometryToSurfaceAndBoundaries(em, ce, isStart, workspace, surface, ref boundarySeq, ref maxRadius);
+                        }
+                    }
+                    ReadNodeSubLanes(em, midN, workspace, isRing: false, surface: surface);
+                }
+            }
+
+            // 3. Extract exact seam anchors for each external Arm (keeping original armIdx 0..N-1 stable so existing markings survive!)
+            //    For arms absorbed into a Hybrid road edge, omit the interior mouth boundary chord so DCEL gore fills flow seamlessly across the seam!
             for (int armIdx = 0; armIdx < armEntries.Count; armIdx++)
             {
                 var entry = armEntries[armIdx];
-                AddApproachHalfEdgeToSurfaceOnly(em, entry.Edge, entry.NodeIsStart, surface);
-                ExtractArmAnchors(em, entry.Edge, entry.NodeIsStart, armIdx, workspace, ref maxRadius);
+                bool absorbedByHybrid = extraEdgeSet.Contains(entry.Edge);
+                if (!absorbedByHybrid)
+                    AddApproachHalfEdgeToSurfaceOnly(em, entry.Edge, entry.NodeIsStart, surface);
+                ExtractArmAnchors(em, entry.Edge, entry.NodeIsStart, armIdx, workspace, ref maxRadius, flipInwardForEdge: false, addMouthBoundary: !absorbedByHybrid);
+            }
+
+            // 3b. Extract outer far-end anchors (and LanePaths) for any Shift-attached Hybrid road edges!
+            int nextArmIdx = armEntries.Count;
+            if (extraEdgeList.Count > 0)
+            {
+                var edgeNodeCount = new Dictionary<Entity, int>();
+                for (int i = 0; i < extraEdgeList.Count; i++)
+                {
+                    if (!em.TryGetComponent(extraEdgeList[i].Edge, out Edge ends)) continue;
+                    if (ends.m_Start != Entity.Null)
+                        edgeNodeCount[ends.m_Start] = edgeNodeCount.TryGetValue(ends.m_Start, out int c0) ? c0 + 1 : 1;
+                    if (ends.m_End != Entity.Null)
+                        edgeNodeCount[ends.m_End] = edgeNodeCount.TryGetValue(ends.m_End, out int c1) ? c1 + 1 : 1;
+                }
+                for (int i = 0; i < extraEdgeList.Count; i++)
+                {
+                    Entity e = extraEdgeList[i].Edge;
+                    if (!em.TryGetComponent(e, out Edge ends)) continue;
+                    bool startIsInner = nodeSet.Contains(ends.m_Start);
+                    bool endIsInner = nodeSet.Contains(ends.m_End);
+                    bool startSharedBetweenEdges = !startIsInner && edgeNodeCount.TryGetValue(ends.m_Start, out int sc) && sc >= 2;
+                    bool endSharedBetweenEdges = !endIsInner && edgeNodeCount.TryGetValue(ends.m_End, out int ec) && ec >= 2;
+
+                    if (!startIsInner)
+                        ExtractArmAnchors(em, e, nodeIsStart: true, nextArmIdx++, workspace, ref maxRadius, flipInwardForEdge: true, addMouthBoundary: !startSharedBetweenEdges);
+                    if (!endIsInner)
+                        ExtractArmAnchors(em, e, nodeIsStart: false, nextArmIdx++, workspace, ref maxRadius, flipInwardForEdge: true, addMouthBoundary: !endSharedBetweenEdges);
+                }
             }
 
             workspace.Radius = maxRadius;
-            workspace.Key = JunctionStoreCodec.BuildKey(workspace.Center, workspace.Arms.Count, workspace.IsMultiNodeCluster);
+            workspace.Key = JunctionStoreCodec.BuildKey(workspace.Center, workspace.Arms.Count, workspace.IsMultiNodeCluster, isRoadSegment: false, isHybrid: workspace.IsHybridCluster);
             surface.BuildIndex();
             float groundCenterY = surface.SampleY(workspace.Center.X, workspace.Center.Z, workspace.Center.Y);
             workspace.Center = new Vec3(workspace.Center.X, groundCenterY, workspace.Center.Z);
@@ -659,7 +758,8 @@ namespace JunctionMarkings
             int armIndex,
             JunctionWorkspace ws,
             ref float maxRadius,
-            bool flipInwardForEdge = false)
+            bool flipInwardForEdge = false,
+            bool addMouthBoundary = true)
         {
             if (!em.TryGetComponent(edge, out Composition comp) ||
                 !em.TryGetComponent(comp.m_Edge, out NetCompositionData compData) ||
@@ -1122,7 +1222,7 @@ namespace JunctionMarkings
             if (localMaxRadius > maxRadius) maxRadius = localMaxRadius;
 
             // Also add an implicit straight seam boundary chord across the arm mouth spanning the true outermost anchors!
-            if (boundaryPts.Count >= 2)
+            if (addMouthBoundary && boundaryPts.Count >= 2)
             {
                 JunctionAnchor firstMain = null, lastMain = null;
                 float minProj = float.MaxValue, maxProj = float.MinValue;

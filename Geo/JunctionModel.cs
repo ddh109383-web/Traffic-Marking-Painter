@@ -258,6 +258,7 @@ namespace JunctionMarkings.Geo
         public bool IsVanillaRoundabout;
         public bool IsMultiNodeCluster;
         public bool IsRoadSegment;        // True when editing regular road / elevated highway Edge(s) instead of a junction Node
+        public bool IsHybridCluster;      // True when combining junction Node(s) + adjacent road Edge(s) into one seamless workspace
         public float RoundaboutInnerRadius; // > 0 for vanilla roundabouts
         public bool HideVanillaLines = false;
         public bool HideVanillaArrows = false;
@@ -269,6 +270,7 @@ namespace JunctionMarkings.Geo
         public readonly List<MarkingSymbol> Symbols = new List<MarkingSymbol>();
         public readonly List<LanePathHint> LanePaths = new List<LanePathHint>();
         public readonly List<ReferenceCurve> ReferenceCurves = new List<ReferenceCurve>();
+        public readonly List<Vec3> NodeCenters = new List<Vec3>();
         public readonly List<Vec3> SegmentCenters = new List<Vec3>();
         public readonly Dictionary<string, Vec2> AnchorOffsets = new Dictionary<string, Vec2>();
 
@@ -1160,6 +1162,296 @@ namespace JunctionMarkings.Geo
                     }
                 }
             }
+        }
+
+        /// <summary>
+        /// Checks whether an ID is already used by any curve, rule, anchor, filler, symbol, or stroke group in this workspace.
+        /// </summary>
+        public bool IsIdUsed(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return false;
+            for (int i = 0; i < Curves.Count; i++)
+            {
+                MarkingCurve c = Curves[i];
+                if (c.Id == id || c.StrokeGroupId == id) return true;
+                for (int r = 0; r < c.Rules.Count; r++)
+                    if (c.Rules[r].Id == id) return true;
+            }
+            for (int i = 0; i < Anchors.Count; i++)
+                if (Anchors[i].Id == id) return true;
+            for (int i = 0; i < Fillers.Count; i++)
+                if (Fillers[i].Id == id) return true;
+            for (int i = 0; i < Symbols.Count; i++)
+                if (Symbols[i].Id == id) return true;
+            return false;
+        }
+
+        /// <summary>
+        /// Allocates a collision-free "{prefix}_{seq}" ID within this workspace, advancing seq past any existing IDs
+        /// (critical after reloading a saved city where a session-local counter restarts from 1!).
+        /// </summary>
+        public string AllocateId(string prefix, ref int seq)
+        {
+            if (seq < 1) seq = 1;
+            while (true)
+            {
+                string candidate = $"{prefix}_{seq++}";
+                if (!IsIdUsed(candidate))
+                    return candidate;
+            }
+        }
+
+        /// <summary>
+        /// Auto-heals any duplicate Curve/Rule/Anchor/Filler/Symbol IDs loaded from older saves:
+        /// keeps the first occurrence intact (preserving BoundaryArcs &amp; intersection references)
+        /// and reassigns unique IDs to subsequent duplicates so selection &amp; DCEL topology never collide.
+        /// </summary>
+        public int RepairDuplicateIds()
+        {
+            int repaired = 0;
+            int fixSeq = 1;
+            var used = new HashSet<string>(StringComparer.Ordinal);
+
+            string TakeUnique(string prefix, string cur)
+            {
+                if (!string.IsNullOrEmpty(cur) && used.Add(cur))
+                    return cur;
+                repaired++;
+                while (true)
+                {
+                    string cand = $"{prefix}_u{fixSeq++}";
+                    if (!IsIdUsed(cand) && used.Add(cand))
+                        return cand;
+                }
+            }
+
+            // Register all boundary & anchor IDs first so non-boundary items never steal them
+            for (int i = 0; i < Anchors.Count; i++)
+            {
+                JunctionAnchor a = Anchors[i];
+                if (a.Kind != AnchorKind.FreePoint && a.Kind != AnchorKind.CurvePoint)
+                {
+                    if (!string.IsNullOrEmpty(a.Id)) used.Add(a.Id);
+                }
+                else
+                {
+                    a.Id = TakeUnique("fp", a.Id);
+                }
+            }
+
+            for (int i = 0; i < Curves.Count; i++)
+            {
+                MarkingCurve c = Curves[i];
+                if (c.IsBoundary)
+                {
+                    if (!string.IsNullOrEmpty(c.Id)) used.Add(c.Id);
+                }
+                else
+                {
+                    c.Id = TakeUnique("c", c.Id);
+                }
+                for (int r = 0; r < c.Rules.Count; r++)
+                    c.Rules[r].Id = TakeUnique("r", c.Rules[r].Id);
+            }
+
+            for (int i = 0; i < Fillers.Count; i++)
+                Fillers[i].Id = TakeUnique("fill", Fillers[i].Id);
+
+            for (int i = 0; i < Symbols.Count; i++)
+                Symbols[i].Id = TakeUnique("sym", Symbols[i].Id);
+
+            return repaired;
+        }
+
+        /// <summary>
+        /// Resolves the primary editable CurveRule for a curve (matching preferredRuleId when valid,
+        /// otherwise falling back to the first visible rule or Rules[0]). Never returns null when Rules.Count > 0.
+        /// </summary>
+        public static CurveRule ResolvePrimaryRule(MarkingCurve curve, string preferredRuleId)
+        {
+            if (curve == null || curve.Rules.Count == 0) return null;
+            if (!string.IsNullOrEmpty(preferredRuleId))
+            {
+                CurveRule exact = curve.Rules.Find(x => x.Id == preferredRuleId);
+                if (exact != null) return exact;
+            }
+            for (int i = 0; i < curve.Rules.Count; i++)
+            {
+                if (curve.Rules[i].Style != null && curve.Rules[i].Style.Kind != LineStyleKind.None)
+                    return curve.Rules[i];
+            }
+            return curve.Rules[0];
+        }
+
+        /// <summary>
+        /// Applies a LineStyle cleanly to the selected curve (or entire multi-segment StrokeGroup),
+        /// resilient to empty/stale SelectedRuleId and CAD-trimmed multi-rule curves.
+        /// When singleRuleOnly is true (RuleSegment mode), only the resolved rule is modified;
+        /// otherwise every visible rule on the curve (or stroke group) updates together in unison.
+        /// </summary>
+        public bool ApplyStyleToSelection(
+            string curveId,
+            ref string selectedRuleId,
+            IReadOnlyList<string> strokeCurveIds,
+            bool singleRuleOnly,
+            LineStyle baseStyle)
+        {
+            if (string.IsNullOrEmpty(curveId) || baseStyle == null) return false;
+            MarkingCurve c = FindCurve(curveId);
+            CurveRule primary = ResolvePrimaryRule(c, selectedRuleId);
+            if (c == null || primary == null) return false;
+
+            selectedRuleId = primary.Id ?? "";
+
+            if (singleRuleOnly)
+            {
+                primary.Style = baseStyle.Clone();
+                return true;
+            }
+
+            if (strokeCurveIds != null && strokeCurveIds.Count > 1)
+                return ApplyStyleToStrokeGroup(strokeCurveIds, baseStyle);
+
+            bool anyVisible = false;
+            for (int i = 0; i < c.Rules.Count; i++)
+            {
+                if (c.Rules[i].Style != null && c.Rules[i].Style.Kind != LineStyleKind.None)
+                {
+                    c.Rules[i].Style = baseStyle.Clone();
+                    anyVisible = true;
+                }
+            }
+            if (!anyVisible)
+                primary.Style = baseStyle.Clone();
+            return true;
+        }
+
+        /// <summary>
+        /// Applies a base LineStyle across a multi-segment StrokeGroup, smoothly interpolating start->end
+        /// tapered lane/shoulder widths and matching lateral offset signs across all visible rules of every segment.
+        /// </summary>
+        public bool ApplyStyleToStrokeGroup(IReadOnlyList<string> curveIds, LineStyle baseStyle)
+        {
+            if (curveIds == null || curveIds.Count == 0 || baseStyle == null) return false;
+            var group = new List<(MarkingCurve Curve, float Len)>(curveIds.Count);
+            float totalLen = 0f;
+            for (int i = 0; i < curveIds.Count; i++)
+            {
+                MarkingCurve sc = FindCurve(curveIds[i]);
+                if (sc == null || sc.Rules.Count == 0) continue;
+                CurveRule r = ResolvePrimaryRule(sc, null);
+                float segLen = sc.Geometry.SubCurve(r.FromT, r.ToT).EstimateLengthXZ(24);
+                group.Add((sc, Math.Max(0.05f, segLen)));
+                totalLen += Math.Max(0.05f, segLen);
+            }
+            if (group.Count == 0) return false;
+
+            bool hasTaper = baseStyle.EndLaneWidth > 0.05f && Math.Abs(baseStyle.EndLaneWidth - baseStyle.CrosswalkLength) > 0.02f;
+            bool hasLatOff = Math.Abs(baseStyle.LateralOffset) > 1e-4f;
+            float acc = 0f;
+            for (int i = 0; i < group.Count; i++)
+            {
+                MarkingCurve sc = group[i].Curve;
+                CurveRule r0 = ResolvePrimaryRule(sc, null);
+                LineStyle segStyle = baseStyle.Clone();
+                bool flipped = false;
+                if ((hasTaper || hasLatOff) && group.Count > 1)
+                {
+                    CubicBezier curSub = sc.Geometry.SubCurve(r0.FromT, r0.ToT);
+                    if (i + 1 < group.Count)
+                    {
+                        Vec2 nextMid = group[i + 1].Curve.Geometry.EvaluateXZ(0.5f);
+                        flipped = Vec2.DistanceSq(curSub.A.XZ, nextMid) < Vec2.DistanceSq(curSub.D.XZ, nextMid);
+                    }
+                    else if (i > 0)
+                    {
+                        Vec2 prevMid = group[i - 1].Curve.Geometry.EvaluateXZ(0.5f);
+                        flipped = Vec2.DistanceSq(curSub.D.XZ, prevMid) < Vec2.DistanceSq(curSub.A.XZ, prevMid);
+                    }
+                }
+                if (hasTaper && totalLen > 0.1f)
+                {
+                    float u0 = acc / totalLen;
+                    float u1 = (acc + group[i].Len) / totalLen;
+                    float w0 = baseStyle.CrosswalkLength + (baseStyle.EndLaneWidth - baseStyle.CrosswalkLength) * u0;
+                    float w1 = baseStyle.CrosswalkLength + (baseStyle.EndLaneWidth - baseStyle.CrosswalkLength) * u1;
+                    segStyle.CrosswalkLength = flipped ? w1 : w0;
+                    segStyle.EndLaneWidth = flipped ? w0 : w1;
+                }
+                if (hasLatOff && flipped)
+                    segStyle.LateralOffset = -baseStyle.LateralOffset;
+
+                bool anyVisible = false;
+                for (int ri = 0; ri < sc.Rules.Count; ri++)
+                {
+                    if (sc.Rules[ri].Style != null && sc.Rules[ri].Style.Kind != LineStyleKind.None)
+                    {
+                        sc.Rules[ri].Style = segStyle.Clone();
+                        anyVisible = true;
+                    }
+                }
+                if (!anyVisible && sc.Rules.Count > 0)
+                    sc.Rules[0].Style = segStyle.Clone();
+
+                acc += group[i].Len;
+            }
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Pure LRU history manager for recently used/tuned LineStyle presets (max 8 items,
+    /// coalesces rapid slider drags on the same curve/kind so dragging never spams duplicates).
+    /// </summary>
+    public static class RecentStyleHistory
+    {
+        public const int DefaultMaxItems = 8;
+
+        public static bool AreEquivalent(LineStyle a, LineStyle b)
+        {
+            if (a == null || b == null) return a == b;
+            return a.Kind == b.Kind &&
+                   a.Color == b.Color &&
+                   a.SecondaryColor == b.SecondaryColor &&
+                   a.FlipSide == b.FlipSide &&
+                   Math.Abs(a.Width - b.Width) < 0.005f &&
+                   Math.Abs(a.DashLength - b.DashLength) < 0.01f &&
+                   Math.Abs(a.GapLength - b.GapLength) < 0.01f &&
+                   Math.Abs(a.DoubleGap - b.DoubleGap) < 0.005f &&
+                   Math.Abs(a.CrosswalkLength - b.CrosswalkLength) < 0.02f &&
+                   Math.Abs(a.EndLaneWidth - b.EndLaneWidth) < 0.02f &&
+                   Math.Abs(a.LateralOffset - b.LateralOffset) < 0.005f &&
+                   Math.Abs(a.SharkBase - b.SharkBase) < 0.01f &&
+                   Math.Abs(a.SharkHeight - b.SharkHeight) < 0.01f &&
+                   Math.Abs(a.SharkGap - b.SharkGap) < 0.01f &&
+                   Math.Abs(a.CurbHeight - b.CurbHeight) < 0.005f;
+        }
+
+        public static void Record(List<LineStyle> history, LineStyle style, bool coalesceTop, int maxItems = DefaultMaxItems)
+        {
+            if (history == null || style == null || style.Kind == LineStyleKind.None) return;
+            if (maxItems < 1) maxItems = 1;
+
+            LineStyle copy = style.Clone();
+            if (coalesceTop && history.Count > 0 && history[0] != null && history[0].Kind == copy.Kind)
+            {
+                history[0] = copy;
+                for (int i = history.Count - 1; i >= 1; i--)
+                {
+                    if (AreEquivalent(history[i], copy))
+                        history.RemoveAt(i);
+                }
+                return;
+            }
+
+            for (int i = history.Count - 1; i >= 0; i--)
+            {
+                if (AreEquivalent(history[i], copy))
+                    history.RemoveAt(i);
+            }
+            history.Insert(0, copy);
+            while (history.Count > maxItems)
+                history.RemoveAt(history.Count - 1);
         }
     }
 }

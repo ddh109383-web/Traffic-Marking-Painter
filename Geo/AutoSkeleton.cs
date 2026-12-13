@@ -27,7 +27,7 @@ namespace JunctionMarkings.Geo
             }
 
             int seq = 1;
-            string NextId(string prefix) => $"{prefix}_auto_{seq++}";
+            string NextId(string prefix) => ws.AllocateId($"{prefix}_auto", ref seq);
 
             bool isRoundabout = ws.IsVanillaRoundabout || ws.IsMultiNodeCluster || HasRoundaboutLanes(ws);
 
