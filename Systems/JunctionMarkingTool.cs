@@ -1188,12 +1188,7 @@ namespace JunctionMarkings
                 if (hoveredLane != null)
                 {
                     CubicBezier sub = hoveredLane.Curve.SubCurve(ActiveRuleFromT, ActiveRuleToT);
-                    float hw = Math.Max(1.0f, hoveredLane.Width * 0.44f);
-                    var railCol = new Color(0.20f, 0.92f, 1.0f, 0.92f);
-                    var midCol = new Color(1.0f, 0.90f, 0.28f, 0.85f);
-                    DrawOffsetBezierOverlay(overlay, entry.Surface, sub, -hw, railCol, 0.16f);
-                    DrawOffsetBezierOverlay(overlay, entry.Surface, sub, +hw, railCol, 0.16f);
-                    DrawBezierOverlay(overlay, entry.Surface, sub, midCol, 0.12f);
+                    DrawStyledPreviewOverlay(overlay, entry.Surface, sub, ActiveLineStyle, hoveredLane.Width, 0f, 1f, direct3D: false);
 
                     StatusHint = "一键车道涂装：左键直接涂装此车道（选中下方曲线可微调起止裁剪范围与样式）";
                     if (click)
@@ -1232,7 +1227,7 @@ namespace JunctionMarkings
                     CubicBezier preview = (shift || sameArmMouth)
                         ? CubicBezier.Straight(startA.Position, targetPos)
                         : ws.ConnectAnchors(startA.Position, d0, targetPos, d1, 1f, 1f, out previewSource);
-                    DrawBezierOverlay(overlay, entry.Surface, preview, new Color(0.2f, 1f, 0.5f, 0.95f), 0.16f);
+                    DrawStyledPreviewOverlay(overlay, entry.Surface, preview, ActiveLineStyle, 0f, 0f, 1f, direct3D: false);
                 }
             }
 
@@ -1414,9 +1409,12 @@ namespace JunctionMarkings
                     float t = lc.ClosestT(cursor.XZ, 24);
                     startPos = lc.Evaluate(t);
                     snapLaneW = probe[0].LaneWidth;
-                    Vec2 right = lc.TangentXZ(t).Right() * (snapLaneW * 0.44f);
-                    float3 pL = new float3(startPos.X - right.X, startPos.Y + 0.10f, startPos.Z - right.Z);
-                    float3 pR = new float3(startPos.X + right.X, startPos.Y + 0.10f, startPos.Z + right.Z);
+                    var spec0 = LineMeshGenerator.ComputePreviewSpec(ActiveLineStyle, snapLaneW, 0f, 0f);
+                    Vec2 rightAxis = lc.TangentXZ(t).Right();
+                    float leftOff = spec0.HasSideRails ? spec0.Rail1StartOff : -snapLaneW * 0.5f;
+                    float rightOff = spec0.HasSecondRail ? spec0.Rail2StartOff : snapLaneW * 0.5f;
+                    float3 pL = new float3(startPos.X + rightAxis.X * leftOff, startPos.Y + 0.10f, startPos.Z + rightAxis.Z * leftOff);
+                    float3 pR = new float3(startPos.X + rightAxis.X * rightOff, startPos.Y + 0.10f, startPos.Z + rightAxis.Z * rightOff);
                     overlay.DrawLine(new Color(0.20f, 1.0f, 0.55f, 0.95f), new Line3.Segment(pL, pR), 0.18f);
                 }
 
@@ -1462,7 +1460,7 @@ namespace JunctionMarkings
                 {
                     float zsEnd = GetOverlayZoomScale(pB);
                     CubicBezier straight = CubicBezier.Straight(pA, pB);
-                    DrawBezierOverlay(overlay, entry.Surface, straight, new Color(0.2f, 1f, 0.55f, 0.95f), Math.Max(0.03f, 0.14f * zsEnd));
+                    DrawStyledPreviewOverlay(overlay, entry.Surface, straight, ActiveLineStyle, 0f, 0f, 1f, direct3D: false);
                     DrawRingOverlay(overlay, ToSurfaceF3(entry.Surface, pB, 0.06f), 0.48f * zsEnd, new Color(1f, 0.92f, 0.25f, 1f), Math.Max(0.018f, 0.085f * zsEnd));
                     StatusHint = shiftDirect
                         ? "Shift 任意两点直线连接：左键完成直连（支持跨匝道/分流尖角，右键取消）"
@@ -1553,7 +1551,7 @@ namespace JunctionMarkings
                 CubicBezier smoothTrans = CubicBezier.Connect(startAnchor.Position, dirA.Normalized(), hovered.Position, dirB.Normalized());
 
                 float zsEnd = GetOverlayZoomScale(hovered.Position);
-                DrawBezierOverlay(overlay, entry.Surface, smoothTrans, new Color(0.22f, 1.0f, 0.52f, 0.96f), Math.Max(0.03f, 0.14f * zsEnd));
+                DrawStyledPreviewOverlay(overlay, entry.Surface, smoothTrans, ActiveLineStyle, 0f, 0f, 1f, direct3D: false);
                 DrawRingOverlay(overlay, ToSurfaceF3(entry.Surface, hovered.Position, 0.06f), 0.52f * zsEnd, new Color(1.0f, 0.92f, 0.25f, 1f), Math.Max(0.018f, 0.09f * zsEnd));
                 StatusHint = "跨车道平滑过渡连接：左键落笔精确连接这两枚锚点（按住 Shift 拉直线，右键取消）";
 
@@ -1586,28 +1584,21 @@ namespace JunctionMarkings
                 return true;
             }
 
-            // Draw glowing 60fps 3D preview across ALL traversed segments (even downstream bridges not yet in SurfaceField!)
+            // Draw glowing 60fps 3D preview across ALL traversed segments, faithfully reflecting live width, end taper, lateral offset, double gap & flip!
+            var stepLens = new float[steps.Count];
             float totalLen = 0f;
-            var greenCol = new Color(0.22f, 1.0f, 0.52f, 0.96f);
-            var cyanCol = new Color(0.20f, 0.92f, 1.0f, 0.90f);
-            bool isShoulder = ActiveLineStyle.Kind == LineStyleKind.ShutoShoulderHatch;
-            float shoulderOff = (ActiveLineStyle.FlipSide ? -1f : 1f) * Math.Max(0.45f, ActiveLineStyle.CrosswalkLength);
-
             for (int i = 0; i < steps.Count; i++)
             {
-                CubicBezier sub = steps[i].PreviewSubCurve;
-                totalLen += sub.EstimateLengthXZ(16);
-                DrawDirect3DBezierOverlay(overlay, sub, 0f, greenCol, 0.16f);
-                if (fullLane)
-                {
-                    float hw = Math.Max(1.0f, steps[i].LaneWidth * 0.44f);
-                    DrawDirect3DBezierOverlay(overlay, sub, -hw, cyanCol, 0.14f);
-                    DrawDirect3DBezierOverlay(overlay, sub, +hw, cyanCol, 0.14f);
-                }
-                else if (isShoulder)
-                {
-                    DrawDirect3DBezierOverlay(overlay, sub, shoulderOff, cyanCol, 0.14f);
-                }
+                stepLens[i] = Math.Max(0.05f, steps[i].PreviewSubCurve.EstimateLengthXZ(16));
+                totalLen += stepLens[i];
+            }
+            float accLen = 0f;
+            for (int i = 0; i < steps.Count; i++)
+            {
+                float u0 = totalLen > 0.1f ? accLen / totalLen : 0f;
+                float u1 = totalLen > 0.1f ? (accLen + stepLens[i]) / totalLen : 1f;
+                DrawStyledPreviewOverlay(overlay, null, steps[i].PreviewSubCurve, ActiveLineStyle, steps[i].LaneWidth, u0, u1, direct3D: true);
+                accLen += stepLens[i];
             }
 
             Vec3 endTip = steps[steps.Count - 1].PreviewSubCurve.D;
@@ -1658,7 +1649,7 @@ namespace JunctionMarkings
                 SelectedStrokeCurveIds.Add(curve.Id);
             }
 
-            if (SelectedStrokeCurveIds.Count > 1 && baseStyle.EndLaneWidth > 0.05f)
+            if (SelectedStrokeCurveIds.Count > 1 && (baseStyle.EndLaneWidth > 0.05f || Math.Abs(baseStyle.LateralOffset) > 1e-4f))
                 ApplyStyleToStrokeGroup(ws, SelectedStrokeCurveIds, baseStyle);
 
             if (SelectedStrokeCurveIds.Count > 0)
@@ -1775,16 +1766,63 @@ namespace JunctionMarkings
             return best;
         }
 
-        private static void DrawDirect3DBezierOverlay(OverlayRenderSystem.Buffer overlay, CubicBezier b, float lateralOffset, Color color, float width)
+        private static void DrawDirect3DBezierOverlay(OverlayRenderSystem.Buffer overlay, CubicBezier b, float lateralOffset, Color color, float width) =>
+            DrawDirect3DTaperedOverlay(overlay, b, lateralOffset, lateralOffset, color, width);
+
+        private static void DrawDirect3DTaperedOverlay(OverlayRenderSystem.Buffer overlay, CubicBezier b, float startOff, float endOff, Color color, float width)
         {
-            var pts = Math.Abs(lateralOffset) > 1e-4f
-                ? LineMeshGenerator.SampleOffsetCurve(b, lateralOffset, 1.4f, 0.05f)
+            var pts = (Math.Abs(startOff) > 1e-4f || Math.Abs(endOff) > 1e-4f)
+                ? LineMeshGenerator.SampleTaperedOffsetCurve(b, startOff, endOff, 1.4f, 0.05f)
                 : b.SampleAdaptive(1.4f, 0.05f);
             for (int i = 0; i + 1 < pts.Count; i++)
             {
                 var p0 = new float3(pts[i].X, pts[i].Y + 0.10f, pts[i].Z);
                 var p1 = new float3(pts[i + 1].X, pts[i + 1].Y + 0.10f, pts[i + 1].Z);
                 overlay.DrawLine(color, new Line3.Segment(p0, p1), width);
+            }
+        }
+
+        private static void DrawSurfaceTaperedOverlay(OverlayRenderSystem.Buffer overlay, SurfaceField surface, CubicBezier b, float startOff, float endOff, Color color, float width)
+        {
+            var pts = (Math.Abs(startOff) > 1e-4f || Math.Abs(endOff) > 1e-4f)
+                ? LineMeshGenerator.SampleTaperedOffsetCurve(b, startOff, endOff, 1.0f, 0.03f)
+                : b.SampleAdaptive(1.0f, 0.03f);
+            for (int i = 0; i + 1 < pts.Count; i++)
+            {
+                float3 p0 = ToSurfaceF3(surface, pts[i], 0.05f);
+                float3 p1 = ToSurfaceF3(surface, pts[i + 1], 0.05f);
+                overlay.DrawLine(color, new Line3.Segment(p0, p1), width);
+            }
+        }
+
+        private static void DrawStyledPreviewOverlay(
+            OverlayRenderSystem.Buffer overlay,
+            SurfaceField surface,
+            CubicBezier curve,
+            LineStyle style,
+            float autoLaneWidth,
+            float u0,
+            float u1,
+            bool direct3D)
+        {
+            var spec = LineMeshGenerator.ComputePreviewSpec(style, autoLaneWidth, u0, u1);
+            var greenCol = new Color(0.22f, 1.0f, 0.52f, 0.96f);
+            var cyanCol = new Color(0.20f, 0.92f, 1.0f, 0.92f);
+
+            void DrawPath(float off0, float off1, Color col, float w)
+            {
+                if (direct3D || surface == null)
+                    DrawDirect3DTaperedOverlay(overlay, curve, off0, off1, col, w);
+                else
+                    DrawSurfaceTaperedOverlay(overlay, surface, curve, off0, off1, col, w);
+            }
+
+            DrawPath(spec.CenterStartOff, spec.CenterEndOff, greenCol, spec.CenterStrokeWidth);
+            if (spec.HasSideRails)
+            {
+                DrawPath(spec.Rail1StartOff, spec.Rail1EndOff, cyanCol, spec.RailStrokeWidth);
+                if (spec.HasSecondRail)
+                    DrawPath(spec.Rail2StartOff, spec.Rail2EndOff, cyanCol, spec.RailStrokeWidth);
             }
         }
 

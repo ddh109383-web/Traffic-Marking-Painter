@@ -39,6 +39,7 @@ namespace JunctionMarkings.Tests
             TestJunctionListOrdering();
             TestDoubleLineSubAnchorsAndAlignment();
             TestSaveGuardProtectionAndUnmatchedPreservation();
+            TestLiveStylePreviewSpecAndTaper();
 
             Console.WriteLine($"=== Summary: {s_Passed} passed, {s_Failed} failed ===");
             return s_Failed == 0 ? 0 : 1;
@@ -1022,6 +1023,36 @@ namespace JunctionMarkings.Tests
             var merged = JunctionSaveGuard.MergeLiveAndUnmatched(live, unmatched);
             Check(merged.Count == 2 && merged[0].Key == "N_99_88_3" && merged[1].Key == "N_10_20_4",
                 $"MergeLiveAndUnmatched preserves unmatched markings without duplicating live entries (count={merged.Count}, order={merged[0].Key},{merged[1].Key})");
+        }
+
+        private static void TestLiveStylePreviewSpecAndTaper()
+        {
+            // 1. Custom 4.00m ColoredLaneBand width MUST override autoLaneWidth=3.20m in live preview!
+            var wideBand = new LineStyle { Kind = LineStyleKind.ColoredLaneBand, CrosswalkLength = 4.0f, EndLaneWidth = 0f, LateralOffset = 0.25f };
+            var specWide = LineMeshGenerator.ComputePreviewSpec(wideBand, autoLaneWidth: 3.2f);
+            Check(specWide.HasSideRails && specWide.HasSecondRail &&
+                  Math.Abs(specWide.Rail1StartOff - (-1.75f)) < 1e-3f && Math.Abs(specWide.Rail2StartOff - 2.25f) < 1e-3f &&
+                  Math.Abs(specWide.CenterStartOff - 0.25f) < 1e-3f,
+                $"4.00m ColoredLaneBand + 0.25m lateral offset previews at exact [-1.75..+2.25m] (got [{specWide.Rail1StartOff:0.00}..{specWide.Rail2StartOff:0.00}])");
+
+            // 2. Tapered start 2.40m -> end 4.40m interpolates smoothly across multi-segment [u0=0.5..u1=1.0] -> [3.40m..4.40m]
+            var tapered = new LineStyle { Kind = LineStyleKind.ShutoChevronLane, CrosswalkLength = 2.4f, EndLaneWidth = 4.4f };
+            var specSecondHalf = LineMeshGenerator.ComputePreviewSpec(tapered, autoLaneWidth: 3.2f, u0: 0.5f, u1: 1.0f);
+            Check(Math.Abs(specSecondHalf.Rail2StartOff - 1.70f) < 1e-3f && Math.Abs(specSecondHalf.Rail2EndOff - 2.20f) < 1e-3f,
+                $"Tapered preview interpolates second half [1.70m -> 2.20m] (got [{specSecondHalf.Rail2StartOff:0.00} -> {specSecondHalf.Rail2EndOff:0.00}])");
+
+            // 3. ShutoShoulderHatch honors FlipSide + EndLaneWidth taper
+            var shoulder = new LineStyle { Kind = LineStyleKind.ShutoShoulderHatch, CrosswalkLength = 1.0f, EndLaneWidth = 2.5f, FlipSide = true };
+            var specShoulder = LineMeshGenerator.ComputePreviewSpec(shoulder);
+            Check(specShoulder.HasSideRails && !specShoulder.HasSecondRail &&
+                  Math.Abs(specShoulder.Rail1StartOff - (-1.0f)) < 1e-3f && Math.Abs(specShoulder.Rail1EndOff - (-2.5f)) < 1e-3f,
+                $"Flipped ShutoShoulderHatch previews single tapered rail [-1.00 -> -2.50m] (got [{specShoulder.Rail1StartOff:0.00} -> {specShoulder.Rail1EndOff:0.00}])");
+
+            // 4. SampleTaperedOffsetCurve linearly shifts straight +Z curve from X=+1.0 at start to X=+2.5 at end
+            var straight = CubicBezier.Straight(new Vec3(0, 0, 0), new Vec3(0, 0, 20));
+            var tPts = LineMeshGenerator.SampleTaperedOffsetCurve(straight, 1.0f, 2.5f, 2.0f, 0.05f);
+            Check(tPts.Count >= 3 && Math.Abs(tPts[0].X - 1.0f) < 1e-3f && Math.Abs(tPts[tPts.Count - 1].X - 2.5f) < 1e-3f,
+                $"SampleTaperedOffsetCurve smoothly tapers endpoints ({tPts[0].X:0.00}m -> {tPts[tPts.Count - 1].X:0.00}m)");
         }
     }
 }

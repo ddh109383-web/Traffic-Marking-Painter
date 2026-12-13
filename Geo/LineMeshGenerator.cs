@@ -899,11 +899,129 @@ namespace JunctionMarkings.Geo
             mesh.AddQuadFacing(i0, i1, i2, i3, Vec3.Up);
         }
 
+        public readonly struct StylePreviewSpec
+        {
+            public readonly float CenterStartOff;
+            public readonly float CenterEndOff;
+            public readonly float CenterStrokeWidth;
+            public readonly bool HasSideRails;
+            public readonly float Rail1StartOff;
+            public readonly float Rail1EndOff;
+            public readonly bool HasSecondRail;
+            public readonly float Rail2StartOff;
+            public readonly float Rail2EndOff;
+            public readonly float RailStrokeWidth;
+
+            public StylePreviewSpec(
+                float centerStartOff, float centerEndOff, float centerStrokeWidth,
+                bool hasSideRails, float rail1StartOff, float rail1EndOff,
+                bool hasSecondRail, float rail2StartOff, float rail2EndOff,
+                float railStrokeWidth)
+            {
+                CenterStartOff = centerStartOff;
+                CenterEndOff = centerEndOff;
+                CenterStrokeWidth = centerStrokeWidth;
+                HasSideRails = hasSideRails;
+                Rail1StartOff = rail1StartOff;
+                Rail1EndOff = rail1EndOff;
+                HasSecondRail = hasSecondRail;
+                Rail2StartOff = rail2StartOff;
+                Rail2EndOff = rail2EndOff;
+                RailStrokeWidth = railStrokeWidth;
+            }
+        }
+
+        /// <summary>
+        /// Computes exact 3D overlay preview offsets and stroke widths matching EmitRule for any LineStyle,
+        /// honoring CrosswalkLength (start width), EndLaneWidth (tapered end width), LateralOffset, DoubleGap, Width, and FlipSide.
+        /// </summary>
+        public static StylePreviewSpec ComputePreviewSpec(LineStyle style, float autoLaneWidth = 0f, float u0 = 0f, float u1 = 1f)
+        {
+            if (style == null)
+                return new StylePreviewSpec(0f, 0f, 0.16f, false, 0f, 0f, false, 0f, 0f, 0.14f);
+
+            float lat = style.LateralOffset;
+            LineStyleKind k = style.Kind;
+
+            bool isFullLane = k == LineStyleKind.ShutoBlockLane ||
+                              k == LineStyleKind.ShutoChevronLane ||
+                              k == LineStyleKind.ColoredLaneBand ||
+                              k == LineStyleKind.SpeedReductionTeeth ||
+                              k == LineStyleKind.RumbleStripBars;
+            if (isFullLane)
+            {
+                bool useAuto = style.EndLaneWidth <= 0.05f && Math.Abs(style.CrosswalkLength - 3.2f) < 0.05f && autoLaneWidth > 1.8f;
+                float minW = k == LineStyleKind.ShutoBlockLane ? 1.6f : 1.4f;
+                float rawStart = useAuto ? autoLaneWidth : Math.Max(minW, style.CrosswalkLength);
+                float rawEnd = ResolveEndWidth(style, rawStart, minW, 6.0f);
+                float w0 = rawStart + (rawEnd - rawStart) * u0;
+                float w1 = rawStart + (rawEnd - rawStart) * u1;
+                return new StylePreviewSpec(
+                    lat, lat, 0.14f,
+                    true, lat - w0 * 0.5f, lat - w1 * 0.5f,
+                    true, lat + w0 * 0.5f, lat + w1 * 0.5f,
+                    0.14f);
+            }
+
+            if (k == LineStyleKind.ShutoShoulderHatch)
+            {
+                float rawStart = Math.Max(0.35f, Math.Min(4.5f, style.CrosswalkLength));
+                float rawEnd = ResolveEndWidth(style, rawStart, 0.35f, 4.5f);
+                float side = style.FlipSide ? -1f : 1f;
+                float w0 = rawStart + (rawEnd - rawStart) * u0;
+                float w1 = rawStart + (rawEnd - rawStart) * u1;
+                return new StylePreviewSpec(
+                    lat, lat, Math.Max(0.10f, Math.Min(0.35f, style.Width)),
+                    true, lat + side * w0, lat + side * w1,
+                    false, 0f, 0f,
+                    0.14f);
+            }
+
+            if (k == LineStyleKind.Crosswalk || k == LineStyleKind.BikeCrossing)
+            {
+                float hw = Math.Max(0.5f, style.CrosswalkLength * 0.5f);
+                return new StylePreviewSpec(
+                    lat, lat, 0.12f,
+                    true, lat - hw, lat - hw,
+                    true, lat + hw, lat + hw,
+                    0.12f);
+            }
+
+            if (k == LineStyleKind.DoubleSolid || k == LineStyleKind.DoubleDashed ||
+                k == LineStyleKind.SolidDashed || k == LineStyleKind.DashedSolid)
+            {
+                float sw = Math.Max(0.08f, Math.Min(0.60f, style.Width));
+                float half = (sw + Math.Max(0.06f, style.DoubleGap)) * 0.5f;
+                return new StylePreviewSpec(
+                    lat, lat, 0.08f,
+                    true, lat - half, lat - half,
+                    true, lat + half, lat + half,
+                    Math.Max(0.09f, sw));
+            }
+
+            float lineW = Math.Max(0.10f, Math.Min(0.65f, style.Width));
+            return new StylePreviewSpec(lat, lat, lineW, false, 0f, 0f, false, 0f, 0f, 0.12f);
+        }
+
         public static List<Vec3> SampleOffsetCurve(CubicBezier curve, float lateralOffset, float maxStep, float tol)
         {
+            return SampleTaperedOffsetCurve(curve, lateralOffset, lateralOffset, maxStep, tol);
+        }
+
+        public static List<Vec3> SampleTaperedOffsetCurve(CubicBezier curve, float startOffset, float endOffset, float maxStep, float tol)
+        {
             var pts = curve.SampleAdaptive(maxStep, tol);
-            if (Math.Abs(lateralOffset) < 1e-4f || pts.Count < 2)
+            if ((Math.Abs(startOffset) < 1e-4f && Math.Abs(endOffset) < 1e-4f) || pts.Count < 2)
                 return pts;
+
+            float totalLen = 0f;
+            var cum = new float[pts.Count];
+            for (int i = 1; i < pts.Count; i++)
+            {
+                totalLen += Vec2.Distance(pts[i - 1].XZ, pts[i].XZ);
+                cum[i] = totalLen;
+            }
+            float invTotal = totalLen > 1e-4f ? 1f / totalLen : 0f;
 
             var offset = new List<Vec3>(pts.Count);
             for (int i = 0; i < pts.Count; i++)
@@ -917,7 +1035,9 @@ namespace JunctionMarkings.Geo
                     Vec2 d1 = (pts[i + 1].XZ - pts[i].XZ).Normalized();
                     tan = (d0 + d1).Normalized();
                 }
-                Vec2 r = tan.Right() * lateralOffset;
+                float frac = totalLen > 1e-4f ? cum[i] * invTotal : i / (float)(pts.Count - 1);
+                float off = startOffset + (endOffset - startOffset) * frac;
+                Vec2 r = tan.Right() * off;
                 offset.Add(new Vec3(pts[i].X + r.X, pts[i].Y, pts[i].Z + r.Z));
             }
             return offset;
