@@ -1221,20 +1221,23 @@ namespace JunctionMarkings.Tests
 
         private static void TestVanillaRoundaboutRingAnchorsAndRouting()
         {
-            // Simulate a 4-arm vanilla CS2 roundabout (innerR = 8m, divider ring = 11.4m, arms at r = 18m)
+            // Simulate a real CS2 4-arm vanilla roundabout where Game.Net.Roundabout.m_Radius == OUTER radius (21m),
+            // arms meet at r=21m, CarLanes circle at r=10.3m & 13.5m (w=3.2m), bike lane at 16.5m (w=2.0m),
+            // and SecondaryLane divider sits at r=12.0m — true central island curb radius is ~8.7m!
             var ws = new JunctionWorkspace
             {
                 Key = "test_rb",
                 Center = Vec3.Zero,
-                Radius = 24f,
+                Radius = 25f,
                 IsVanillaRoundabout = true,
-                RoundaboutInnerRadius = 8.0f
+                RoundaboutOuterRadius = 21.0f,
+                RoundaboutInnerRadius = 0f
             };
             float[] armAngs = { -(float)Math.PI * 0.5f, 0f, (float)Math.PI * 0.5f, (float)Math.PI };
             for (int i = 0; i < 4; i++)
             {
                 float a = armAngs[i];
-                var seam = new Vec3((float)Math.Cos(a) * 18f, 0f, (float)Math.Sin(a) * 18f);
+                var seam = new Vec3((float)Math.Cos(a) * 21f, 0f, (float)Math.Sin(a) * 21f);
                 var inward = new Vec2(-(float)Math.Cos(a), -(float)Math.Sin(a));
                 ws.Arms.Add(new ArmInfo { ArmIndex = i, SeamCenter = seam, InwardDir = inward, TotalWidth = 10f });
                 ws.Anchors.Add(new JunctionAnchor
@@ -1248,39 +1251,43 @@ namespace JunctionMarkings.Tests
                     InwardDir = inward
                 });
             }
-            // Add a native SecondaryLane circular divider arc at r = 11.4m and a CCW (RHT) CarLane ring at r = 9.8m
             float k90 = (4f / 3f) * (float)Math.Tan(Math.PI / 8.0);
-            ws.ReferenceCurves.Add(new ReferenceCurve
-            {
-                Priority = 0,
-                Curve = new CubicBezier(
-                    new Vec3(11.4f, 0, 0), new Vec3(11.4f, 0, 11.4f * k90),
-                    new Vec3(11.4f * k90, 0, 11.4f), new Vec3(0, 0, 11.4f))
-            });
-            ws.LanePaths.Add(new LanePathHint
-            {
-                Width = 3.2f,
-                IsRoundaboutRing = true,
-                Curve = new CubicBezier(
-                    new Vec3(9.8f, 0, 0), new Vec3(9.8f, 0, 9.8f * k90),
-                    new Vec3(9.8f * k90, 0, 9.8f), new Vec3(0, 0, 9.8f))
-            });
+            CubicBezier MakeQ1Arc(float r) => new CubicBezier(
+                new Vec3(r, 0, 0), new Vec3(r, 0, r * k90),
+                new Vec3(r * k90, 0, r), new Vec3(0, 0, r));
+
+            ws.ReferenceCurves.Add(new ReferenceCurve { Priority = 0, Curve = MakeQ1Arc(12.0f) });
+            ws.ReferenceCurves.Add(new ReferenceCurve { Priority = 0, Curve = MakeQ1Arc(15.3f) });
+            ws.LanePaths.Add(new LanePathHint { Width = 3.2f, IsRoundaboutRing = true, Curve = MakeQ1Arc(10.3f) });
+            ws.LanePaths.Add(new LanePathHint { Width = 3.2f, IsRoundaboutRing = true, Curve = MakeQ1Arc(13.5f) });
+            ws.LanePaths.Add(new LanePathHint { Width = 2.0f, IsRoundaboutRing = true, Curve = MakeQ1Arc(16.5f) });
 
             ws.PopulateVanillaRoundaboutRingAnchors(null);
-            var ringAnchors = ws.Anchors.FindAll(a => a.Id != null && a.Id.StartsWith("rb_r", StringComparison.Ordinal));
-            Check(ringAnchors.Count >= 16, $"Vanilla roundabout emits concentric ring anchors (count={ringAnchors.Count})");
+            Check(Math.Abs(ws.RoundaboutInnerRadius - 8.7f) < 0.25f,
+                $"ResolveVanillaRoundaboutRadii derives true inner island radius ~8.7m from live CarLanes (got {ws.RoundaboutInnerRadius:0.00}m, outer={ws.RoundaboutOuterRadius:0.0}m)");
 
-            // Find two anchors 90° apart on the r=11.4m ring (East & North)
+            var ringAnchors = ws.Anchors.FindAll(a => a.Id != null && a.Id.StartsWith("rb_r", StringComparison.Ordinal));
+            float minRingR = float.MaxValue, maxRingR = 0f;
+            for (int i = 0; i < ringAnchors.Count; i++)
+            {
+                float r = ringAnchors[i].Position.XZ.Length;
+                if (r < minRingR) minRingR = r;
+                if (r > maxRingR) maxRingR = r;
+            }
+            Check(ringAnchors.Count >= 16 && minRingR >= 8.5f && maxRingR <= 18.0f,
+                $"All roundabout ring anchors sit strictly on asphalt carriageway, NEVER on sidewalk/grass (count={ringAnchors.Count}, r=[{minRingR:0.0}..{maxRingR:0.0}m])");
+
+            // Find two anchors 90° apart on the r=12.0m divider ring (East & North)
             JunctionAnchor eastRing = null, northRing = null;
             for (int i = 0; i < ringAnchors.Count; i++)
             {
                 JunctionAnchor a = ringAnchors[i];
                 float r = a.Position.XZ.Length;
-                if (Math.Abs(r - 11.4f) > 0.35f) continue;
+                if (Math.Abs(r - 12.0f) > 0.35f) continue;
                 if (a.Position.X > 10f && Math.Abs(a.Position.Z) < 1f) eastRing = a;
                 if (a.Position.Z > 10f && Math.Abs(a.Position.X) < 1f) northRing = a;
             }
-            Check(eastRing != null && northRing != null, "Extracted ring anchors align to exact 11.4m SecondaryLane divider at East & North");
+            Check(eastRing != null && northRing != null, "Extracted ring anchors align to exact 12.0m SecondaryLane divider at East & North");
 
             if (eastRing != null && northRing != null)
             {
@@ -1289,22 +1296,39 @@ namespace JunctionMarkings.Tests
                 for (int s = 0; s <= 16; s++)
                 {
                     float r = ringArc.EvaluateXZ(s / 16f).Length;
-                    maxRadErr = Math.Max(maxRadErr, Math.Abs(r - 11.4f));
+                    maxRadErr = Math.Max(maxRadErr, Math.Abs(r - 12.0f));
                 }
                 Check(src == "环岛同心圆弧" && maxRadErr < 0.05f,
                     $"Same-ring 90° connection emits exact circular arc (src={src}, maxErr={maxRadErr:0.000}m)");
             }
 
-            // South arm (0, -18) -> North arm (0, +18): MUST NOT spear through central tree island (r < 8.0m), skirts RHT East side (X > 0)!
+            // South arm (0, -21) -> North arm (0, +21): skirts central island on RHT East carriageway (never cuts island, never leaves road!)
             JunctionAnchor southArm = ws.FindAnchor("a0_0_0");
+            JunctionAnchor eastArm = ws.FindAnchor("a1_0_0");
             JunctionAnchor northArm = ws.FindAnchor("a2_0_0");
             CubicBezier snCurve = ws.ConnectAnchors(southArm.Position, southArm.InwardDir, northArm.Position, northArm.InwardDir, 1f, 1f, out string snSrc);
-            float minCenterDist = float.MaxValue;
+            float minSnR = float.MaxValue, maxSnR = 0f;
             for (int s = 0; s <= 20; s++)
-                minCenterDist = Math.Min(minCenterDist, snCurve.EvaluateXZ(s / 20f).Length);
+            {
+                float r = snCurve.EvaluateXZ(s / 20f).Length;
+                minSnR = Math.Min(minSnR, r);
+                maxSnR = Math.Max(maxSnR, r);
+            }
             Vec2 midPt = snCurve.EvaluateXZ(0.5f);
-            Check(minCenterDist >= ws.RoundaboutInnerRadius + 0.50f && midPt.X > ws.RoundaboutInnerRadius,
-                $"Opposite arm S->N skirts central island on RHT circulatory side (src={snSrc}, minR={minCenterDist:0.00}m, midX={midPt.X:0.00}m)");
+            Check(minSnR >= ws.RoundaboutInnerRadius + 0.50f && maxSnR <= 21.05f && midPt.X > ws.RoundaboutInnerRadius && midPt.X < 18.0f,
+                $"Opposite arm S->N skirts central island on carriageway (src={snSrc}, r=[{minSnR:0.0}..{maxSnR:0.0}m], midX={midPt.X:0.0}m)");
+
+            // Adjacent arm East (+21, 0) -> South (0, -21): stays strictly INSIDE carriageway (never bulges onto grass!)
+            CubicBezier esCurve = ws.ConnectAnchors(eastArm.Position, eastArm.InwardDir, southArm.Position, southArm.InwardDir, 1f, 1f, out string esSrc);
+            float minEsR = float.MaxValue, maxEsR = 0f;
+            for (int s = 0; s <= 20; s++)
+            {
+                float r = esCurve.EvaluateXZ(s / 20f).Length;
+                minEsR = Math.Min(minEsR, r);
+                maxEsR = Math.Max(maxEsR, r);
+            }
+            Check(minEsR >= ws.RoundaboutInnerRadius + 0.50f && maxEsR <= 21.05f,
+                $"Adjacent arm E->S curves inside carriageway without grass bulge (src={esSrc}, r=[{minEsR:0.0}..{maxEsR:0.0}m])");
 
             // Arm-to-ring connection clears central island cleanly
             if (eastRing != null)

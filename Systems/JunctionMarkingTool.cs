@@ -1117,7 +1117,7 @@ namespace JunctionMarkings
                     ? new float3(transCenter.X, transCenter.Y, transCenter.Z)
                     : EntityManager.GetComponentData<Node>(cluster[i]).m_Position;
                 float r = EntityManager.TryGetComponent(cluster[i], out Roundabout rb)
-                    ? math.max(8f, rb.m_Radius + 6f)
+                    ? math.max(8f, rb.m_Radius)
                     : (transitionNode && cluster.Count == 1 ? Math.Max(7.5f, transSpan * 0.50f) : 7.5f);
                 DrawRingOverlay(overlay, p + new float3(0, 0.22f, 0), r, nodeHoverCol, 0.35f);
             }

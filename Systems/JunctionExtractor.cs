@@ -273,7 +273,7 @@ namespace JunctionMarkings
             var orderedNodes = new List<Entity>();
             float3 centerSum = float3.zero;
             bool vanillaRoundabout = false;
-            float innerRadius = 0f;
+            float roundaboutOuterRadius = 0f;
 
             for (int i = 0; i < nodes.Count; i++)
             {
@@ -284,7 +284,9 @@ namespace JunctionMarkings
                 if (em.TryGetComponent(n, out Roundabout rb))
                 {
                     vanillaRoundabout = true;
-                    innerRadius = math.max(innerRadius, rb.m_Radius);
+                    // CS2 Game.Net.Roundabout.m_Radius is the OUTER roundabout radius (to arm mouths / sidewalk),
+                    // NOT the central island radius; true inner island radius is resolved below from live CarLane rings!
+                    roundaboutOuterRadius = math.max(roundaboutOuterRadius, rb.m_Radius);
                 }
             }
             if (nodeSet.Count == 0) return false;
@@ -310,7 +312,7 @@ namespace JunctionMarkings
                 IsVanillaRoundabout = vanillaRoundabout,
                 IsMultiNodeCluster = nodeSet.Count > 1,
                 IsHybridCluster = extraEdgeList.Count > 0,
-                RoundaboutInnerRadius = innerRadius
+                RoundaboutOuterRadius = roundaboutOuterRadius
             };
             for (int i = 0; i < orderedNodes.Count; i++)
                 workspace.NodeCenters.Add(ToV3(em.GetComponentData<Node>(orderedNodes[i]).m_Position));
@@ -354,7 +356,7 @@ namespace JunctionMarkings
             // Sort arms deterministically by world polar angle around junction centroid (stable across reloads!)
             armEntries.Sort((a, b) => a.Angle.CompareTo(b.Angle));
 
-            float maxRadius = Math.Max(12f, innerRadius + 8f);
+            float maxRadius = Math.Max(12f, roundaboutOuterRadius + 4f);
             int boundarySeq = 1;
 
             // 1. Add node surface patches & kerb boundary curves for every node in the cluster
@@ -468,8 +470,8 @@ namespace JunctionMarkings
             // 4. Extract merged kerb-to-kerb Corner anchors between neighbouring arms (great for safety islands & yellow boxes!)
             ExtractCornerAnchors(em, armEntries, workspace, surface);
 
-            // 5. Emit deterministic concentric circulatory ring anchors on vanilla CS2 roundabouts
-            if (workspace.IsVanillaRoundabout && workspace.RoundaboutInnerRadius > 1.2f)
+            // 5. Resolve true central island radius from live SubLanes & emit concentric circulatory ring anchors
+            if (workspace.IsVanillaRoundabout)
                 workspace.PopulateVanillaRoundaboutRingAnchors(surface);
 
             return true;

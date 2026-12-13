@@ -263,7 +263,8 @@ namespace JunctionMarkings.Geo
         public bool IsMultiNodeCluster;
         public bool IsRoadSegment;        // True when editing regular road / elevated highway Edge(s) instead of a junction Node
         public bool IsHybridCluster;      // True when combining junction Node(s) + adjacent road Edge(s) into one seamless workspace
-        public float RoundaboutInnerRadius; // > 0 for vanilla roundabouts
+        public float RoundaboutInnerRadius; // True central island curb radius (> 0 for vanilla roundabouts; derived from live SubLanes)
+        public float RoundaboutOuterRadius; // Outer roundabout radius from CS2 Game.Net.Roundabout.m_Radius
         public bool HideVanillaLines = false;
         public bool HideVanillaArrows = false;
 
@@ -672,7 +673,12 @@ namespace JunctionMarkings.Geo
             Vec2 tanD = new Vec2(-radD.Z, radD.X) * (-sideSign);
 
             float minArmR = Math.Min(rA, rD);
-            float rArc = Math.Max(innerR + 1.60f, Math.Min(minArmR * 0.80f, innerR + 4.5f));
+            float maxSafeR = RoundaboutOuterRadius > innerR + 2.5f
+                ? Math.Min(minArmR - 0.5f, RoundaboutOuterRadius - 1.2f)
+                : minArmR - 0.5f;
+            if (maxSafeR < innerR + 0.8f) maxSafeR = innerR + 0.8f;
+
+            float rArc = CubicBezier.Clamp(Math.Min(minArmR * 0.72f, innerR + 4.5f), innerR + 1.60f, maxSafeR);
             float k = (4f / 3f) * (float)Math.Tan(Math.Abs(delta) * 0.25);
 
             for (int iter = 0; iter < 4; iter++)
@@ -692,19 +698,108 @@ namespace JunctionMarkings.Geo
                     curve = cand;
                     return true;
                 }
-                rArc += 1.25f;
+                rArc = Math.Min(maxSafeR, rArc + 1.0f);
             }
             return false;
         }
 
         /// <summary>
+        /// Derives the true central island curb radius (RoundaboutInnerRadius) for a vanilla CS2 roundabout.
+        /// Note: CS2's Game.Net.Roundabout.m_Radius is the OUTER roundabout radius (arm mouths / sidewalk),
+        /// NOT the inner tree island radius! We measure the real innermost circulatory CarLane inside
+        /// RoundaboutOuterRadius to obtain the exact physical inner island radius on every roundabout size.
+        /// </summary>
+        public void ResolveVanillaRoundaboutRadii()
+        {
+            if (!IsVanillaRoundabout) return;
+
+            Vec2 c = Center.XZ;
+            float armDistSum = 0f;
+            int armDistCnt = 0;
+            for (int i = 0; i < Arms.Count; i++)
+            {
+                float d = Vec2.Distance(Arms[i].SeamCenter.XZ, c);
+                if (d > 3.0f) { armDistSum += d; armDistCnt++; }
+            }
+            float avgArmDist = armDistCnt > 0 ? armDistSum / armDistCnt : 0f;
+            float outerR = RoundaboutOuterRadius > 3.0f ? RoundaboutOuterRadius : avgArmDist;
+            if (outerR <= 3.0f)
+            {
+                if (RoundaboutInnerRadius > 1.2f)
+                    RoundaboutOuterRadius = RoundaboutInnerRadius + 10.0f;
+                return;
+            }
+            RoundaboutOuterRadius = outerR;
+            float searchMaxR = (avgArmDist > 3.0f ? Math.Min(outerR, avgArmDist) : outerR) - 0.80f;
+            if (searchMaxR < 3.0f) searchMaxR = outerR - 0.80f;
+
+            // Pass 1: Innermost constant-radius circulatory CarLane ring strictly inside outerR
+            float bestRingInnerEdge = float.MaxValue;
+            for (int i = 0; i < LanePaths.Count; i++)
+            {
+                CubicBezier b = LanePaths[i].Curve;
+                if (b.EstimateLengthXZ(8) < 1.8f) continue;
+                float minR = float.MaxValue, maxR = 0f, sumR = 0f;
+                for (int k = 0; k <= 4; k++)
+                {
+                    float r = Vec2.Distance(b.EvaluateXZ(k * 0.25f), c);
+                    if (r < minR) minR = r;
+                    if (r > maxR) maxR = r;
+                    sumR += r;
+                }
+                float meanR = sumR * 0.2f;
+                if (minR >= 1.5f && maxR <= searchMaxR && (maxR - minR) <= 0.85f)
+                {
+                    float halfW = Math.Max(1.1f, Math.Min(2.2f, LanePaths[i].Width * 0.5f));
+                    float edge = Math.Max(1.2f, meanR - halfW);
+                    if (edge < bestRingInnerEdge) bestRingInnerEdge = edge;
+                }
+            }
+
+            if (bestRingInnerEdge < searchMaxR - 1.5f)
+            {
+                RoundaboutInnerRadius = bestRingInnerEdge;
+                return;
+            }
+
+            // Pass 2: Closest point of ANY CarLane inside the roundabout minus half lane width
+            // (handles mini-roundabouts whose CarLanes are entry-to-exit arcs rather than closed ring segments)
+            float closestLaneEdge = float.MaxValue;
+            for (int i = 0; i < LanePaths.Count; i++)
+            {
+                CubicBezier b = LanePaths[i].Curve;
+                float halfW = Math.Max(1.1f, Math.Min(2.0f, LanePaths[i].Width * 0.5f));
+                for (int k = 1; k <= 7; k++)
+                {
+                    float r = Vec2.Distance(b.EvaluateXZ(k / 8f), c);
+                    if (r >= 1.5f && r <= searchMaxR)
+                    {
+                        float edge = Math.Max(1.2f, r - halfW);
+                        if (edge < closestLaneEdge) closestLaneEdge = edge;
+                    }
+                }
+            }
+
+            if (closestLaneEdge < searchMaxR - 1.5f)
+            {
+                RoundaboutInnerRadius = closestLaneEdge;
+                return;
+            }
+
+            // Pass 3: Safe geometric ratio fallback (never exceeds outerR - 3.8m)
+            if (RoundaboutInnerRadius <= 1.2f || RoundaboutInnerRadius >= outerR - 2.5f)
+                RoundaboutInnerRadius = Math.Max(1.5f, Math.Min(outerR * 0.42f, outerR - 3.8f));
+        }
+
+        /// <summary>
         /// Emits deterministic concentric ring anchors (rb_r{ring}_{ang}) around a vanilla CS2 roundabout
-        /// aligned to real live SecondaryLane / CarLane circulatory ring radii so players can draw exact
-        /// circular ring markings and smooth arm-to-ring transitions without cutting through the central island.
+        /// aligned to real live SecondaryLane / CarLane circulatory ring radii strictly inside the asphalt carriageway.
         /// </summary>
         public void PopulateVanillaRoundaboutRingAnchors(SurfaceField surface = null)
         {
-            if (!IsVanillaRoundabout || RoundaboutInnerRadius <= 1.2f) return;
+            if (!IsVanillaRoundabout) return;
+            ResolveVanillaRoundaboutRadii();
+            if (RoundaboutInnerRadius <= 1.0f) return;
 
             Vec2 c = Center.XZ;
             float innerR = RoundaboutInnerRadius;
@@ -714,35 +809,20 @@ namespace JunctionMarkings.Geo
             for (int i = 0; i < Arms.Count; i++)
             {
                 float d = Vec2.Distance(Arms[i].SeamCenter.XZ, c);
-                if (d > innerR + 1.0f) { armDistSum += d; armDistCnt++; }
+                if (d > innerR + 1.5f) { armDistSum += d; armDistCnt++; }
             }
-            float maxAllowedR = armDistCnt > 0 ? (armDistSum / armDistCnt) - 0.30f : innerR + 11.5f;
-            if (maxAllowedR < innerR + 0.6f) maxAllowedR = innerR + 6.0f;
+            float avgArmDist = armDistCnt > 0 ? armDistSum / armDistCnt : 0f;
+            float outerLimit = RoundaboutOuterRadius > innerR + 2.5f ? RoundaboutOuterRadius : (avgArmDist > innerR + 2.5f ? avgArmDist : innerR + 11.5f);
+            if (avgArmDist > innerR + 2.5f) outerLimit = Math.Min(outerLimit, avgArmDist);
+            float maxAllowedR = outerLimit - 0.85f;
+            if (maxAllowedR < innerR + 1.0f) return;
 
-            // 1. Collect concentric ring radii from native SecondaryLane markings (priority 0) & CarLane rings
-            var rawRings = new List<(float Radius, AnchorKind Kind, int Priority)>();
-            for (int i = 0; i < ReferenceCurves.Count; i++)
-            {
-                if (ReferenceCurves[i].Priority != 0) continue;
-                CubicBezier b = ReferenceCurves[i].Curve;
-                if (b.EstimateLengthXZ(8) < 1.5f) continue;
-                float minR = float.MaxValue, maxR = 0f, sumR = 0f;
-                for (int k = 0; k <= 4; k++)
-                {
-                    float r = Vec2.Distance(b.EvaluateXZ(k * 0.25f), c);
-                    if (r < minR) minR = r;
-                    if (r > maxR) maxR = r;
-                    sumR += r;
-                }
-                if (minR >= innerR - 0.35f && maxR <= maxAllowedR && (maxR - minR) <= 0.60f)
-                    rawRings.Add((sumR * 0.2f, AnchorKind.LaneDivider, 0));
-            }
-
+            // 1. Collect constant-radius CarLane circulatory rings first to tightly bound the asphalt carriageway!
             var carRingCenters = new List<(float Radius, float Width)>();
             for (int i = 0; i < LanePaths.Count; i++)
             {
                 CubicBezier b = LanePaths[i].Curve;
-                if (b.EstimateLengthXZ(8) < 2.0f) continue;
+                if (b.EstimateLengthXZ(8) < 1.8f) continue;
                 float minR = float.MaxValue, maxR = 0f, sumR = 0f;
                 for (int k = 0; k <= 4; k++)
                 {
@@ -751,11 +831,10 @@ namespace JunctionMarkings.Geo
                     if (r > maxR) maxR = r;
                     sumR += r;
                 }
-                if (minR >= innerR - 0.10f && maxR <= maxAllowedR && (maxR - minR) <= 0.65f)
-                    carRingCenters.Add((sumR * 0.2f, Math.Max(2.2f, LanePaths[i].Width)));
+                if (minR >= innerR - 0.15f && maxR <= maxAllowedR && (maxR - minR) <= 0.75f)
+                    carRingCenters.Add((sumR * 0.2f, Math.Max(1.8f, LanePaths[i].Width)));
             }
 
-            // Cluster CarLane ring centers
             carRingCenters.Sort((a, b) => a.Radius.CompareTo(b.Radius));
             var mergedCarRings = new List<(float Radius, float Width)>();
             for (int i = 0; i < carRingCenters.Count; i++)
@@ -772,34 +851,62 @@ namespace JunctionMarkings.Geo
                 }
             }
 
+            // Tighten outer cap to the outermost actual carriageway lane edge so dots NEVER spill onto sidewalks or grass!
             if (mergedCarRings.Count > 0)
             {
-                float innerEdge = Math.Max(innerR + 0.22f, mergedCarRings[0].Radius - mergedCarRings[0].Width * 0.5f);
+                var outerCar = mergedCarRings[mergedCarRings.Count - 1];
+                float carOuterCap = outerCar.Radius + outerCar.Width * 0.5f + 0.45f;
+                if (carOuterCap > innerR + 1.5f)
+                    maxAllowedR = Math.Min(maxAllowedR, carOuterCap);
+            }
+
+            // 2. Collect native SecondaryLane marking rings (priority 0) strictly inside [innerR - 0.25, maxAllowedR]
+            var rawRings = new List<(float Radius, AnchorKind Kind, int Priority)>();
+            for (int i = 0; i < ReferenceCurves.Count; i++)
+            {
+                if (ReferenceCurves[i].Priority != 0) continue;
+                CubicBezier b = ReferenceCurves[i].Curve;
+                if (b.EstimateLengthXZ(8) < 1.5f) continue;
+                float minR = float.MaxValue, maxR = 0f, sumR = 0f;
+                for (int k = 0; k <= 4; k++)
+                {
+                    float r = Vec2.Distance(b.EvaluateXZ(k * 0.25f), c);
+                    if (r < minR) minR = r;
+                    if (r > maxR) maxR = r;
+                    sumR += r;
+                }
+                if (minR >= innerR - 0.25f && maxR <= maxAllowedR && (maxR - minR) <= 0.65f)
+                    rawRings.Add((sumR * 0.2f, AnchorKind.LaneDivider, 0));
+            }
+
+            if (mergedCarRings.Count > 0)
+            {
+                float innerEdge = Math.Max(innerR + 0.18f, mergedCarRings[0].Radius - mergedCarRings[0].Width * 0.5f);
                 rawRings.Add((innerEdge, AnchorKind.RoadEdge, 1));
                 for (int i = 0; i + 1 < mergedCarRings.Count; i++)
                 {
                     float gap = mergedCarRings[i + 1].Radius - mergedCarRings[i].Radius;
-                    if (gap >= 1.8f && gap <= 4.8f)
+                    if (gap >= 1.6f && gap <= 4.8f)
                         rawRings.Add(((mergedCarRings[i].Radius + mergedCarRings[i + 1].Radius) * 0.5f, AnchorKind.LaneDivider, 1));
                 }
                 var lastCar = mergedCarRings[mergedCarRings.Count - 1];
                 float outerEdge = lastCar.Radius + lastCar.Width * 0.5f;
-                if (outerEdge <= maxAllowedR - 0.35f)
+                if (outerEdge <= maxAllowedR)
                     rawRings.Add((outerEdge, AnchorKind.RoadEdge, 1));
             }
             else
             {
-                rawRings.Add((innerR + 0.22f, AnchorKind.RoadEdge, 2));
+                rawRings.Add((innerR + 0.20f, AnchorKind.RoadEdge, 2));
                 if (rawRings.Count == 1 && innerR + 3.2f < maxAllowedR - 0.6f)
                     rawRings.Add((innerR + 3.2f, AnchorKind.LaneDivider, 2));
             }
 
-            // Always ensure an inner curb ring anchor exists near RoundaboutInnerRadius + 0.22m
+            // Always ensure an inner curb ring anchor exists near RoundaboutInnerRadius + 0.20m
             bool hasInner = false;
             for (int i = 0; i < rawRings.Count; i++)
-                if (Math.Abs(rawRings[i].Radius - (innerR + 0.22f)) < 0.85f) { hasInner = true; break; }
+                if (Math.Abs(rawRings[i].Radius - (innerR + 0.20f)) < 0.85f) { hasInner = true; break; }
             if (!hasInner)
-                rawRings.Add((innerR + 0.22f, AnchorKind.RoadEdge, 2));
+                rawRings.Add((innerR + 0.20f, AnchorKind.RoadEdge, 2));
 
             // Cluster nearby ring radii within 0.72m (prefer lower priority number = exact native SecondaryLane)
             rawRings.Sort((a, b) => a.Radius.CompareTo(b.Radius));
@@ -807,6 +914,7 @@ namespace JunctionMarkings.Geo
             for (int i = 0; i < rawRings.Count; i++)
             {
                 var cand = rawRings[i];
+                if (cand.Radius < innerR - 0.25f || cand.Radius > maxAllowedR) continue;
                 if (rings.Count > 0 && Math.Abs(cand.Radius - rings[rings.Count - 1].Radius) < 0.72f)
                 {
                     var prev = rings[rings.Count - 1];
