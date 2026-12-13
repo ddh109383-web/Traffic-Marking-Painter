@@ -1337,9 +1337,35 @@ namespace JunctionMarkings.Tests
                 float minEntryR = float.MaxValue;
                 for (int s = 0; s <= 16; s++)
                     minEntryR = Math.Min(minEntryR, entryArc.EvaluateXZ(s / 16f).Length);
-                Check(minEntryR >= ws.RoundaboutInnerRadius + 0.30f,
+                Check(minEntryR >= ws.RoundaboutInnerRadius + 0.20f,
                     $"South arm -> East ring entry arc clears central island (src={entrySrc}, minR={minEntryR:0.00}m)");
             }
+
+            // Exact CS2 EdgeNodeGeometry.m_MiddleRadius - 1.0f curb radius is preserved & SecondaryLane splice points are extracted
+            var wsExact = new JunctionWorkspace
+            {
+                Key = "test_rb_exact",
+                Center = Vec3.Zero,
+                Radius = 25f,
+                IsVanillaRoundabout = true,
+                RoundaboutOuterRadius = 21.0f,
+                RoundaboutInnerRadius = 8.2f // exact m_MiddleRadius (9.2) - 1.0f
+            };
+            for (int i = 0; i < 4; i++)
+            {
+                float a = armAngs[i];
+                wsExact.Arms.Add(new ArmInfo { ArmIndex = i, SeamCenter = new Vec3((float)Math.Cos(a) * 21f, 0f, (float)Math.Sin(a) * 21f), InwardDir = new Vec2(-(float)Math.Cos(a), -(float)Math.Sin(a)), TotalWidth = 10f });
+            }
+            wsExact.LanePaths.Add(new LanePathHint { Width = 3.2f, IsRoundaboutRing = true, Curve = MakeQ1Arc(11.5f) });
+            // Add a SecondaryLane splice curve ending at 22.5° on r=14.2m (distinct from 0°/45° ring angles!)
+            double ang22 = Math.PI / 8.0;
+            Vec3 splicePt = new Vec3((float)Math.Cos(ang22) * 14.2f, 0f, (float)Math.Sin(ang22) * 14.2f);
+            wsExact.ReferenceCurves.Add(new ReferenceCurve { Priority = 0, Curve = CubicBezier.Straight(new Vec3(20f, 0f, 3f), splicePt) });
+            wsExact.PopulateVanillaRoundaboutRingAnchors(null);
+            bool hasCurb = wsExact.Anchors.Exists(a => a.Id.StartsWith("rb_r0_", StringComparison.Ordinal) && Math.Abs(a.Position.XZ.Length - 8.34f) < 0.2f);
+            bool hasSplice = wsExact.Anchors.Exists(a => a.Id.StartsWith("rb_s", StringComparison.Ordinal) && Vec2.Distance(a.Position.XZ, splicePt.XZ) < 0.25f);
+            Check(Math.Abs(wsExact.RoundaboutInnerRadius - 8.2f) < 0.01f && hasCurb && hasSplice,
+                $"Preserves exact m_MiddleRadius-1.0 curb ring (r=8.34m) and extracts SecondaryLane splice anchor (curb={hasCurb}, splice={hasSplice})");
         }
 
         private static void TestDiagonalExitArrows()

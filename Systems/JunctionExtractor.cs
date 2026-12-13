@@ -647,6 +647,14 @@ namespace JunctionMarkings
             surface.AddBezierStrip(lL, lR, 24, surfY, isFiller: false);
             surface.AddBezierStrip(rL, rR, 24, surfY, isFiller: false);
 
+            if (g.m_MiddleRadius > 1.2f && ws.IsVanillaRoundabout)
+            {
+                // Verified from CS2 GeometrySystem.CalculateMiddleRadius: m_MiddleRadius == centralIslandCurbRadius + 1.0f!
+                float exactIslandCurbR = Math.Max(1.0f, g.m_MiddleRadius - 1.0f);
+                if (exactIslandCurbR > ws.RoundaboutInnerRadius)
+                    ws.RoundaboutInnerRadius = exactIslandCurbR;
+            }
+
             if (g.m_MiddleRadius <= 0f)
             {
                 // Add triangular gore filler between left/right node halves (critical for Y-forks & skewed highway ramps!)
@@ -999,10 +1007,12 @@ namespace JunctionMarkings
                     IsOutgoing = bp.Out
                 });
 
-                // Emit left/right double-line sub-anchors for opposite-direction centerlines (double yellow)
-                // or any wide vanilla double-line marking (m_Width >= 0.34m) while keeping center anchor ID untouched!
+                // Emit left/right double-line sub-anchors ONLY for actual wide double-line markings (m_Width >= 0.30m)
+                // or 4+ lane opposite-direction centerlines (never on 2-lane single-yellow streets where shrinking the center dot hurts usability!).
+                bool hasRealDoubleMarking = sp.VanillaWidth >= 0.30f && sp.VanillaWidth <= 0.85f;
+                bool isMultiLaneOpposite = bp.IsOpposite && roadLanes.Count >= 4 && (sp.VanillaWidth <= 0.01f || sp.VanillaWidth >= 0.28f);
                 if (bp.Kind == AnchorKind.LaneDivider && seamLenXZ > 0.5f &&
-                    (bp.IsOpposite || (sp.VanillaWidth >= 0.34f && sp.VanillaWidth <= 0.75f)))
+                    (hasRealDoubleMarking || isMultiLaneOpposite))
                 {
                     float halfSpan = (sp.VanillaWidth >= 0.34f && sp.VanillaWidth <= 0.75f)
                         ? CubicBezier.Clamp((sp.VanillaWidth - 0.15f) * 0.5f, 0.13f, 0.26f)

@@ -1264,8 +1264,8 @@ namespace JunctionMarkings
             {
                 bool tightHover = hovered.Kind == AnchorKind.DoubleLineSub ||
                     (hovered.Kind == AnchorKind.LaneDivider && HasVisibleDoubleLineSub(ws, hovered.Id));
-                float hovRad = tightHover ? 0.105f : 0.56f;
-                float hovStroke = tightHover ? 0.028f : 0.09f;
+                float hovRad = tightHover ? 0.145f : 0.56f;
+                float hovStroke = tightHover ? 0.036f : 0.09f;
                 DrawRingOverlay(overlay, ToSurfaceF3(entry.Surface, hovered.Position, 0.055f), hovRad, new Color(1f, 0.95f, 0.2f, 1f), hovStroke);
             }
 
@@ -3475,14 +3475,14 @@ namespace JunctionMarkings
                 float stroke = Math.Max(0.014f, 0.062f * az);
                 if (a.Kind == AnchorKind.DoubleLineSub)
                 {
-                    radius = Math.Min(0.060f, radius);
-                    stroke = Math.Min(0.022f, Math.Max(0.012f, 0.032f * az));
+                    radius = Math.Max(0.075f, Math.Min(0.105f, radius));
+                    stroke = Math.Max(0.020f, Math.Min(0.032f, 0.045f * az));
                 }
                 else if (a.Kind == AnchorKind.LaneDivider && revealedDoubleParents != null && revealedDoubleParents.Contains(a.Id))
                 {
-                    // Shrink parent center divider ring while left/right sub-anchors are revealed so all 3 rings stay crisply separated
-                    radius = Math.Min(0.066f, radius);
-                    stroke = Math.Min(0.024f, Math.Max(0.012f, 0.034f * az));
+                    // Gently slim parent center divider ring while left/right sub-anchors are revealed, keeping it clearly readable & clickable
+                    radius = Math.Max(0.095f, Math.Min(0.135f, radius));
+                    stroke = Math.Max(0.024f, Math.Min(0.038f, 0.052f * az));
                 }
                 DrawRingOverlay(overlay, pt, radius, col, stroke);
             }
@@ -3609,12 +3609,12 @@ namespace JunctionMarkings
                     sel.StartAnchorId == a.ParentAnchorId || sel.EndAnchorId == a.ParentAnchorId))
                     return true;
             }
-            if (m_HasLastCursor && Vec2.Distance(m_LastCursorXZ, a.Position.XZ) <= 2.4f)
+            if (m_HasLastCursor && Vec2.Distance(m_LastCursorXZ, a.Position.XZ) <= 1.25f)
                 return true;
             if (hasCam)
             {
                 float dx = a.Position.X - camPos.x, dy = a.Position.Y - camPos.y, dz = a.Position.Z - camPos.z;
-                if (dx * dx + dy * dy + dz * dz <= 32f * 32f)
+                if (dx * dx + dy * dy + dz * dz <= 16f * 16f)
                     return true;
             }
             return false;

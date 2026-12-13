@@ -340,9 +340,9 @@ namespace JunctionMarkings.Geo
                 }
             }
 
-            // 0. Vanilla Roundabout ring-to-ring & arm-to-ring exact circular/tangential routing
+            // 0. Vanilla Roundabout same-ring exact circular arc (ring-to-ring only; arm-to-ring tries native CS2 curves first!)
             if (IsVanillaRoundabout && RoundaboutInnerRadius > 1.0f &&
-                TryConnectVanillaRoundaboutRing(posA, dirA, posD, dirD, clampedStart, clampedEnd, out CubicBezier rbRingCurve, out string rbSource))
+                TryConnectVanillaRoundaboutSameRing(posA, dirA, posD, dirD, clampedStart, clampedEnd, out CubicBezier rbRingCurve, out string rbSource))
             {
                 matchSource = rbSource;
                 return rbRingCurve;
@@ -512,6 +512,14 @@ namespace JunctionMarkings.Geo
                 }
             }
 
+            // 5. Vanilla Roundabout arm-to-ring / cross-ring smooth tangential flare (when no native SubLane matched directly)
+            if (IsVanillaRoundabout && RoundaboutInnerRadius > 1.0f &&
+                TryConnectVanillaRoundaboutArmOrCrossRing(posA, dirA, posD, dirD, clampedStart, clampedEnd, out CubicBezier rbArmCurve, out string rbArmSource))
+            {
+                matchSource = rbArmSource;
+                return rbArmCurve;
+            }
+
             Vec2 fallbackDirA = dirA.LengthSq > 1e-6f ? dirA : (posD.XZ - posA.XZ).Normalized();
             Vec2 fallbackDirD = dirD.LengthSq > 1e-6f ? dirD : (posA.XZ - posD.XZ).Normalized();
             CubicBezier fallbackCurve = CubicBezier.Connect(posA, fallbackDirA, posD, fallbackDirD, startScale, endScale);
@@ -569,7 +577,56 @@ namespace JunctionMarkings.Geo
             return minD;
         }
 
-        private bool TryConnectVanillaRoundaboutRing(
+        private bool TryConnectVanillaRoundaboutSameRing(
+            Vec3 posA, Vec2 dirA, Vec3 posD, Vec2 dirD,
+            float clampedStart, float clampedEnd,
+            out CubicBezier curve, out string source)
+        {
+            curve = default;
+            source = null;
+
+            Vec2 c = Center.XZ;
+            Vec2 vA = posA.XZ - c;
+            Vec2 vD = posD.XZ - c;
+            float rA = vA.Length;
+            float rD = vD.Length;
+            float innerR = RoundaboutInnerRadius;
+            if (rA < innerR - 0.5f || rD < innerR - 0.5f || Math.Abs(rA - rD) > 0.90f)
+                return false;
+
+            Vec2 radA = vA * (1f / Math.Max(1e-4f, rA));
+            Vec2 radD = vD * (1f / Math.Max(1e-4f, rD));
+            bool hasDirA = dirA.LengthSq > 1e-4f;
+            bool hasDirD = dirD.LengthSq > 1e-4f;
+            bool ringLikeA = !hasDirA || Math.Abs(Vec2.Dot(dirA.Normalized(), radA)) < 0.45f;
+            bool ringLikeD = !hasDirD || Math.Abs(Vec2.Dot(dirD.Normalized(), radD)) < 0.45f;
+            if (!ringLikeA || !ringLikeD)
+                return false;
+
+            double angA = Math.Atan2(vA.Z, vA.X);
+            double angD = Math.Atan2(vD.Z, vD.X);
+            float delta = WrapAngleRad(angD - angA);
+            if (Math.Abs(delta) < 0.04f)
+                return false;
+
+            if (Math.Abs(delta) > 2.95f)
+                delta = GetRoundaboutSpinSign() * (float)Math.PI;
+
+            float sideSign = delta >= 0f ? 1f : -1f;
+            Vec2 tanA = new Vec2(-radA.Z, radA.X) * sideSign;
+            Vec2 tanD = new Vec2(-radD.Z, radD.X) * (-sideSign);
+
+            float k = (4f / 3f) * (float)Math.Tan(Math.Abs(delta) * 0.25);
+            float lenA = rA * k * clampedStart;
+            float lenD = rD * k * clampedEnd;
+            Vec3 b = new Vec3(posA.X + tanA.X * lenA, posA.Y + (posD.Y - posA.Y) * (1f / 3f), posA.Z + tanA.Z * lenA);
+            Vec3 cc = new Vec3(posD.X + tanD.X * lenD, posA.Y + (posD.Y - posA.Y) * (2f / 3f), posD.Z + tanD.Z * lenD);
+            curve = new CubicBezier(posA, b, cc, posD);
+            source = "环岛同心圆弧";
+            return true;
+        }
+
+        private bool TryConnectVanillaRoundaboutArmOrCrossRing(
             Vec3 posA, Vec2 dirA, Vec3 posD, Vec2 dirD,
             float clampedStart, float clampedEnd,
             out CubicBezier curve, out string source)
@@ -589,11 +646,8 @@ namespace JunctionMarkings.Geo
             Vec2 radD = vD * (1f / Math.Max(1e-4f, rD));
             bool hasDirA = dirA.LengthSq > 1e-4f;
             bool hasDirD = dirD.LengthSq > 1e-4f;
-            // Ring anchors have zero InwardDir; CurvePoints on ring arcs have tangential InwardDir (perp to radial).
-            // Arm mouth anchors point radially straight into the center (Dot(dir, -rad) > 0.65).
             bool ringLikeA = !hasDirA || Math.Abs(Vec2.Dot(dirA.Normalized(), radA)) < 0.45f;
             bool ringLikeD = !hasDirD || Math.Abs(Vec2.Dot(dirD.Normalized(), radD)) < 0.45f;
-
             if (!ringLikeA && !ringLikeD)
                 return false;
 
@@ -603,33 +657,20 @@ namespace JunctionMarkings.Geo
             if (Math.Abs(delta) < 0.04f)
                 return false;
 
-            // Near-180° opposite ring anchors: pick the roundabout's natural circulatory traffic side
             if (Math.Abs(delta) > 2.95f)
                 delta = GetRoundaboutSpinSign() * (float)Math.PI;
 
             float sideSign = delta >= 0f ? 1f : -1f;
-            // Exact unit circular tangents: at A moving along sweep, at D pointing back into sweep
             Vec2 tanA = new Vec2(-radA.Z, radA.X) * sideSign;
             Vec2 tanD = new Vec2(-radD.Z, radD.X) * (-sideSign);
 
-            // Case A: Both anchors lie on (or nearly on) the same concentric circulatory ring -> exact circular cubic Bezier arc!
-            if (ringLikeA && ringLikeD && Math.Abs(rA - rD) <= 0.90f)
-            {
-                float k = (4f / 3f) * (float)Math.Tan(Math.Abs(delta) * 0.25);
-                float lenA = rA * k * clampedStart;
-                float lenD = rD * k * clampedEnd;
-                Vec3 b = new Vec3(posA.X + tanA.X * lenA, posA.Y + (posD.Y - posA.Y) * (1f / 3f), posA.Z + tanA.Z * lenA);
-                Vec3 cc = new Vec3(posD.X + tanD.X * lenD, posA.Y + (posD.Y - posA.Y) * (2f / 3f), posD.Z + tanD.Z * lenD);
-                curve = new CubicBezier(posA, b, cc, posD);
-                source = "环岛同心圆弧";
-                return true;
-            }
-
-            // Case B: One arm anchor + one ring anchor (or two different rings) -> tangential merge/diverge onto the ring!
             Vec2 useDirA = ringLikeA ? tanA : dirA.Normalized();
             Vec2 useDirD = ringLikeD ? tanD : dirD.Normalized();
-            CubicBezier cand = CubicBezier.Connect(posA, useDirA, posD, useDirD, clampedStart, clampedEnd);
-            if (MinDistanceToCenterXZ(cand, c) >= innerR + 0.35f)
+            // Gently trim arm entry handle so arm-to-ring curves flare smoothly into the ring instead of shooting across outer lanes
+            float armScaleA = ringLikeA ? clampedStart : clampedStart * 0.78f;
+            float armScaleD = ringLikeD ? clampedEnd : clampedEnd * 0.78f;
+            CubicBezier cand = CubicBezier.Connect(posA, useDirA, posD, useDirD, armScaleA, armScaleD);
+            if (MinDistanceToCenterXZ(cand, c) >= innerR + 0.25f)
             {
                 curve = cand;
                 source = ringLikeA && ringLikeD ? "环岛跨环平滑拟合" : "环岛入环平滑拟合";
@@ -730,6 +771,11 @@ namespace JunctionMarkings.Geo
                 return;
             }
             RoundaboutOuterRadius = outerR;
+
+            // If exact central island curb radius was already extracted from CS2 EdgeNodeGeometry.m_MiddleRadius - 1.0f, keep it!
+            if (RoundaboutInnerRadius > 1.0f && RoundaboutInnerRadius < outerR - 2.0f)
+                return;
+
             float searchMaxR = (avgArmDist > 3.0f ? Math.Min(outerR, avgArmDist) : outerR) - 0.80f;
             if (searchMaxR < 3.0f) searchMaxR = outerR - 0.80f;
 
@@ -881,8 +927,7 @@ namespace JunctionMarkings.Geo
 
             if (mergedCarRings.Count > 0)
             {
-                float innerEdge = Math.Max(innerR + 0.18f, mergedCarRings[0].Radius - mergedCarRings[0].Width * 0.5f);
-                rawRings.Add((innerEdge, AnchorKind.RoadEdge, 1));
+                rawRings.Add((innerR + 0.14f, AnchorKind.RoadEdge, 1));
                 for (int i = 0; i + 1 < mergedCarRings.Count; i++)
                 {
                     float gap = mergedCarRings[i + 1].Radius - mergedCarRings[i].Radius;
@@ -896,17 +941,17 @@ namespace JunctionMarkings.Geo
             }
             else
             {
-                rawRings.Add((innerR + 0.20f, AnchorKind.RoadEdge, 2));
+                rawRings.Add((innerR + 0.14f, AnchorKind.RoadEdge, 2));
                 if (rawRings.Count == 1 && innerR + 3.2f < maxAllowedR - 0.6f)
                     rawRings.Add((innerR + 3.2f, AnchorKind.LaneDivider, 2));
             }
 
-            // Always ensure an inner curb ring anchor exists near RoundaboutInnerRadius + 0.20m
+            // Always ensure an inner curb ring anchor exists flush on the central concrete island curb (innerR + 0.14m)
             bool hasInner = false;
             for (int i = 0; i < rawRings.Count; i++)
-                if (Math.Abs(rawRings[i].Radius - (innerR + 0.20f)) < 0.85f) { hasInner = true; break; }
+                if (Math.Abs(rawRings[i].Radius - (innerR + 0.14f)) < 0.70f) { hasInner = true; break; }
             if (!hasInner)
-                rawRings.Add((innerR + 0.20f, AnchorKind.RoadEdge, 2));
+                rawRings.Add((innerR + 0.14f, AnchorKind.RoadEdge, 1));
 
             // Cluster nearby ring radii within 0.72m (prefer lower priority number = exact native SecondaryLane)
             rawRings.Sort((a, b) => a.Radius.CompareTo(b.Radius));
@@ -1004,6 +1049,78 @@ namespace JunctionMarkings.Geo
                         InwardDir = Vec2.Zero
                     });
                 }
+            }
+
+            // 4. Extract real CS2 SecondaryLane marking splice endpoints inside the roundabout carriageway
+            // (exact points where arm entry/exit lane markings meet the circulatory rings!)
+            float spliceMaxR = outerLimit - 0.85f;
+            var splicePts = new List<(Vec2 Pt, int Count)>();
+            for (int i = 0; i < ReferenceCurves.Count; i++)
+            {
+                if (ReferenceCurves[i].Priority != 0) continue;
+                CubicBezier b = ReferenceCurves[i].Curve;
+                if (b.EstimateLengthXZ(8) < 1.0f) continue;
+                for (int ep = 0; ep < 2; ep++)
+                {
+                    Vec2 p = ep == 0 ? b.A.XZ : b.D.XZ;
+                    float r = Vec2.Distance(p, c);
+                    if (r < innerR - 0.15f || r > spliceMaxR) continue;
+
+                    bool nearExisting = false;
+                    for (int k = 0; k < Anchors.Count; k++)
+                    {
+                        if (Vec2.DistanceSq(Anchors[k].Position.XZ, p) < 0.90f * 0.90f)
+                        {
+                            nearExisting = true;
+                            break;
+                        }
+                    }
+                    if (nearExisting) continue;
+
+                    int mergedIdx = -1;
+                    for (int s = 0; s < splicePts.Count; s++)
+                    {
+                        if (Vec2.DistanceSq(splicePts[s].Pt, p) < 0.65f * 0.65f)
+                        {
+                            mergedIdx = s;
+                            break;
+                        }
+                    }
+                    if (mergedIdx >= 0)
+                    {
+                        var ex = splicePts[mergedIdx];
+                        int n = ex.Count + 1;
+                        splicePts[mergedIdx] = ((ex.Pt * ex.Count + p) * (1f / n), n);
+                    }
+                    else
+                    {
+                        splicePts.Add((p, 1));
+                    }
+                }
+            }
+
+            splicePts.Sort((a, b) =>
+            {
+                int rCmp = ((int)Math.Round(Vec2.Distance(a.Pt, c) * 2f)).CompareTo((int)Math.Round(Vec2.Distance(b.Pt, c) * 2f));
+                if (rCmp != 0) return rCmp;
+                return Math.Atan2(a.Pt.Z - c.Z, a.Pt.X - c.X).CompareTo(Math.Atan2(b.Pt.Z - c.Z, b.Pt.X - c.X));
+            });
+
+            for (int si = 0; si < splicePts.Count; si++)
+            {
+                Vec2 xz = splicePts[si].Pt;
+                float y = surface != null ? surface.SampleY(xz.X, xz.Z, Center.Y) : Center.Y;
+                Vec3 pos = new Vec3(xz.X, y, xz.Z);
+                Anchors.Add(new JunctionAnchor
+                {
+                    Id = $"rb_s{si}",
+                    Kind = AnchorKind.LaneDivider,
+                    ArmIndex = -1,
+                    LaneSlot = 4900 + si,
+                    Position = pos,
+                    DefaultPosition = pos,
+                    InwardDir = Vec2.Zero
+                });
             }
         }
 
