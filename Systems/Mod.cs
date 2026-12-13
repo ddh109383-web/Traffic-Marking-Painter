@@ -80,6 +80,7 @@ namespace JunctionMarkings
             if (!string.IsNullOrEmpty(ModDirectory))
                 UIManager.defaultUISystem?.RemoveHostLocation("junctionmarkings", ModDirectory);
             MarkingMaterials.DisposeAll();
+            DecalBakeRenderer.DisposeCache();
         }
     }
 }

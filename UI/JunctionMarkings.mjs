@@ -1327,7 +1327,11 @@ function StudioPanel() {
       st.HasJunction && h('div', { key: 'tiles', className: 'jm-tiles' },
         h('div', { className: 'jm-tile' }, h('small', null, '标线/涂装'), h('strong', null, `${curves.length} 条`), h('em', null, `${st.IntersectionCount || 0} 处交点`)),
         h('div', { className: 'jm-tile' }, h('small', null, '闭合填充'), h('strong', null, `${fillers.length} 块`), h('em', null, '曲边精确裁剪')),
-        h('div', { className: 'jm-tile' }, h('small', null, '网格顶点'), h('strong', null, (st.VertexCount || 0).toLocaleString()), h('em', null, '3D 坡面贴合'))
+        h('div', { className: 'jm-tile' },
+          h('small', null, st.UseDecalProjection ? '贴花分块' : '网格顶点'),
+          h('strong', null, st.UseDecalProjection ? `${st.DecalTileCount || 0} 块` : (st.VertexCount || 0).toLocaleString()),
+          h('em', null, st.UseDecalProjection ? 'HDRP 道路贴花' : '3D 坡面贴合')
+        )
       ),
       st.HasJunction && !st.IsRoadSegment && h('button', { key: 'skel', type: 'button', className: 'jm-bigaction', onClick: () => trigger('JunctionMarkings', 'autoSkeleton') },
         svgIcon(16, h('path', { d: 'M12 3v18M3 12h18M6.5 6.5l11 11' })),
@@ -1361,6 +1365,17 @@ function StudioPanel() {
         h('button', { type: 'button', onClick: () => { trigger('JunctionMarkings', 'setTrimEraseMode', true); trigger('JunctionMarkings', 'setMode', 3); } }, 'CAD 剪切 ›'),
         h('button', { type: 'button', style: { display: 'inline-flex', alignItems: 'center', gap: '4rem' }, onClick: () => startRename('hero:' + st.JunctionKey, st.CustomName || st.DisplayName || '') }, EDIT_ICON, '改名'),
         h('button', { type: 'button', className: 'jm-danger', onClick: () => trigger('JunctionMarkings', 'clearActiveJunction') }, '清空当前区域')
+      ),
+      h('div', { key: 'rendermode', className: 'jm-caprow' },
+        h(CapsuleToggle, {
+          on: !!st.UseDecalProjection,
+          title: 'HDRP 道路贴花投影',
+          sub: st.UseDecalProjection
+            ? (st.DecalShaderName ? `已开启 · 仅投射道路层 (${st.DecalShaderName})` : '已开启 · 仅投射道路层（不染车辆）')
+            : '已关闭 · 当前为 3D 网格贴地渲染',
+          icon: svgIcon(18, h('path', { d: 'M12 3v12m0 0l-4-4m4 4l4-4' }), h('path', { d: 'M4 19h16' })),
+          onToggle: () => trigger('JunctionMarkings', 'setUseDecalProjection', !st.UseDecalProjection)
+        })
       ),
       h('div', { key: 'lh', className: 'jm-listhead' }, h('span', null, '按路口 / 路段折叠保存列表'), h('small', null, '点展开看标线 · 点子项直达编辑')),
       renderGroupedAccordion(),

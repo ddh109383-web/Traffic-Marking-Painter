@@ -163,7 +163,6 @@
   "标线/涂装": "Segni",
   "{0} 条": "{0}",
   "{0} 处交点": "{0} incroci",
-  "闭合填充": "Riempimenti",
   "{0} 块": "{0}",
   "曲边精确裁剪": "Taglio curvo",
   "网格顶点": "Vertici",
@@ -555,5 +554,13 @@
   "原版车辙/标线平行拟合": "Adattamento parallelo",
   "原版路缘边界": "Cordolo vanilla",
   "原版U型路缘拟合": "Cordolo a U vanilla",
-  "CS2原版FitCurve": "CS2 FitCurve"
+  "CS2原版FitCurve": "CS2 FitCurve",
+  "贴花分块": "Tasselli decal",
+  "HDRP 道路贴花": "Decal stradale HDRP",
+  "HDRP 道路贴花投影": "Proiezione decal stradale HDRP",
+  "已开启 · 仅投射道路层 ({0})": "Attivo · Solo livello strade ({0})",
+  "已开启 · 仅投射道路层（不染车辆）": "Attivo · Solo strade (esclusi veicoli)",
+  "已关闭 · 当前为 3D 网格贴地渲染": "Disattivo · Modalità mesh 3D",
+  "已切换至 HDRP 道路贴花投影（仅投射道路层，自动贴合曲桥坡面）": "Passato a proiezione decal stradale HDRP (solo strade)",
+  "已切换至 3D 网格贴地渲染": "Passato a rendering mesh 3D"
 }

@@ -163,7 +163,6 @@
   "标线/涂装": "Linie",
   "{0} 条": "{0}",
   "{0} 处交点": "{0} przecięć",
-  "闭合填充": "Wypełnienia",
   "{0} 块": "{0}",
   "曲边精确裁剪": "Przycinanie łuków",
   "网格顶点": "Wierzchołki",
@@ -555,5 +554,13 @@
   "原版车辙/标线平行拟合": "Dopasowanie równoległe",
   "原版路缘边界": "Krawężnik vanilla",
   "原版U型路缘拟合": "Krawężnik U vanilla",
-  "CS2原版FitCurve": "CS2 FitCurve"
+  "CS2原版FitCurve": "CS2 FitCurve",
+  "贴花分块": "Kafelki naklejek",
+  "HDRP 道路贴花": "Naklejka drogowa HDRP",
+  "HDRP 道路贴花投影": "Projekcja naklejek drogowych HDRP",
+  "已开启 · 仅投射道路层 ({0})": "Wł. · Tylko warstwa dróg ({0})",
+  "已开启 · 仅投射道路层（不染车辆）": "Wł. · Tylko drogi (bez pojazdów)",
+  "已关闭 · 当前为 3D 网格贴地渲染": "Wył. · Tryb siatki 3D",
+  "已切换至 HDRP 道路贴花投影（仅投射道路层，自动贴合曲桥坡面）": "Przełączono na projekcję naklejek drogowych HDRP (tylko drogi)",
+  "已切换至 3D 网格贴地渲染": "Przełączono na renderowanie siatki 3D"
 }

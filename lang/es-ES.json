@@ -88,7 +88,7 @@
   "曲线连线": "Trazar líneas",
   "曲率手柄": "Curvas y anclas",
   "剪切分段 (X)": "Recortar / Dividir (X)",
-  "闭合填充": "Relleno áreas",
+  "闭合填充": "Rellenos",
   "箭头文字": "Flechas y texto",
   "选择路口、环岛或路段": "Elige cruce, glorieta o tramo",
   "路段 / 高架桥 ({0} 段)": "Calzada / Viaducto ({0} tramos)",
@@ -163,7 +163,6 @@
   "标线/涂装": "Marcas",
   "{0} 条": "{0}",
   "{0} 处交点": "{0} intersecciones",
-  "闭合填充": "Rellenos",
   "{0} 块": "{0}",
   "曲边精确裁剪": "Recorte curvo",
   "网格顶点": "Vértices",
@@ -555,5 +554,13 @@
   "原版车辙/标线平行拟合": "Ajuste paralelo",
   "原版路缘边界": "Bordillo vanilla",
   "原版U型路缘拟合": "Bordillo U vanilla",
-  "CS2原版FitCurve": "CS2 FitCurve"
+  "CS2原版FitCurve": "CS2 FitCurve",
+  "贴花分块": "Bloques de calcomanía",
+  "HDRP 道路贴花": "Calcomanía vial HDRP",
+  "HDRP 道路贴花投影": "Proyección de calcomanía vial HDRP",
+  "已开启 · 仅投射道路层 ({0})": "Activado · Solo capa de carreteras ({0})",
+  "已开启 · 仅投射道路层（不染车辆）": "Activado · Solo carreteras (sin vehículos)",
+  "已关闭 · 当前为 3D 网格贴地渲染": "Desactivado · Modo malla 3D",
+  "已切换至 HDRP 道路贴花投影（仅投射道路层，自动贴合曲桥坡面）": "Cambiado a proyección de calcomanía vial HDRP (solo carreteras)",
+  "已切换至 3D 网格贴地渲染": "Cambiado a renderizado de malla 3D"
 }

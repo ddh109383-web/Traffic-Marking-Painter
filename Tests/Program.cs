@@ -870,7 +870,70 @@ namespace JunctionMarkings.Tests
             flatCitySf.AddQuad(new Vec3(-10, 0f, -10), new Vec3(10, 0f, -10), new Vec3(10, 0f, 10), new Vec3(-10, 0f, 10), isFiller: false);
             Vec3 flatProj = flatCitySf.ProjectXZ(new Vec2(0f, 0f), 0f, 0);
             Check(Math.Abs(flatProj.Y - SurfaceField.BasePaintLift) < 1e-4f,
-                $"Flat city street stays razor-flush at exact BasePaintLift=8mm (got {flatProj.Y * 1000f:0.1}mm)");
+                $"Flat city street stays razor-flush at exact BasePaintLift=8mm (got {flatProj.Y * 1000f:0.0}mm)");
+
+            // 25. HDRP DecalRasterizer: layered compositing, Concrete skip, tight multi-tile overpass partitioning & edge RGB dilation
+            var decalSet = new JunctionMeshSet();
+            // Layer 0 terracotta base quad [0..4, 0..4] at Y=10.008
+            MeshData terra = decalSet.GetOrCreate(MarkingColor.ShutoTerracotta);
+            int t0 = terra.AddVertex(new Vec3(0f, 10.008f, 0f), Vec3.Up);
+            int t1 = terra.AddVertex(new Vec3(4f, 10.008f, 0f), Vec3.Up);
+            int t2 = terra.AddVertex(new Vec3(4f, 10.008f, 4f), Vec3.Up);
+            int t3 = terra.AddVertex(new Vec3(0f, 10.008f, 4f), Vec3.Up);
+            terra.AddQuadFacing(t0, t1, t2, t3, Vec3.Up);
+            // Layer 1 white stripe across center [1.5..2.5, 0..4] at Y=10.011 (3mm higher)
+            MeshData white = decalSet.GetOrCreate(MarkingColor.White);
+            int w0 = white.AddVertex(new Vec3(1.5f, 10.011f, 0f), Vec3.Up);
+            int w1 = white.AddVertex(new Vec3(2.5f, 10.011f, 0f), Vec3.Up);
+            int w2 = white.AddVertex(new Vec3(2.5f, 10.011f, 4f), Vec3.Up);
+            int w3 = white.AddVertex(new Vec3(1.5f, 10.011f, 4f), Vec3.Up);
+            white.AddQuadFacing(w0, w1, w2, w3, Vec3.Up);
+            // Concrete 3D curb far away [50..52, 50..52] MUST be ignored by DecalRasterizer
+            MeshData curb = decalSet.GetOrCreate(MarkingColor.Concrete);
+            int k0 = curb.AddVertex(new Vec3(50f, 10.12f, 50f), Vec3.Up);
+            int k1 = curb.AddVertex(new Vec3(52f, 10.12f, 50f), Vec3.Up);
+            int k2 = curb.AddVertex(new Vec3(52f, 10.12f, 52f), Vec3.Up);
+            int k3 = curb.AddVertex(new Vec3(50f, 10.12f, 52f), Vec3.Up);
+            curb.AddQuadFacing(k0, k1, k2, k3, Vec3.Up);
+
+            var decalTiles = DecalRasterizer.BakeTiles(decalSet);
+            Check(decalTiles.Count == 1,
+                $"DecalRasterizer skips Concrete 3D curbs and bakes 4x4m patch into 1 tight tile (got {decalTiles.Count})");
+            if (decalTiles.Count == 1)
+            {
+                var tile = decalTiles[0];
+                Check(tile.MaxX < 5f && tile.MaxZ < 5f && tile.ProjectionDepth < 2.0f,
+                    $"Decal tile bounds and overpass-safe depth stay tight (span={tile.SpanX:0.00}x{tile.SpanZ:0.00}m, depth={tile.ProjectionDepth:0.00}m)");
+                // Center pixel (x=2.0, z=2.0) must be white (R~B, bright), left pixel (x=0.6, z=2.0) must be terracotta (R >> B)
+                int cxPx = (int)((2.0f - tile.MinX) / tile.SpanX * tile.Width);
+                int czPx = (int)((2.0f - tile.MinZ) / tile.SpanZ * tile.Height);
+                int cOff = (czPx * tile.Width + cxPx) * 4;
+                int lxPx = (int)((0.6f - tile.MinX) / tile.SpanX * tile.Width);
+                int lOff = (czPx * tile.Width + lxPx) * 4;
+                Check(tile.RgbaBytes[cOff + 3] == 255 && tile.RgbaBytes[cOff] > 140 && tile.RgbaBytes[cOff + 2] > 135,
+                    $"Higher-layer White stripe composites cleanly on top of Terracotta band (RGBA={tile.RgbaBytes[cOff]},{tile.RgbaBytes[cOff+1]},{tile.RgbaBytes[cOff+2]},{tile.RgbaBytes[cOff+3]})");
+                Check(tile.RgbaBytes[lOff + 3] == 255 && tile.RgbaBytes[lOff] > tile.RgbaBytes[lOff + 2] + 60,
+                    $"Exposed Terracotta base renders warm orange-brown (RGBA={tile.RgbaBytes[lOff]},{tile.RgbaBytes[lOff+1]},{tile.RgbaBytes[lOff+2]},{tile.RgbaBytes[lOff+3]})");
+                // Outer corner (0,0) must stay fully transparent
+                Check(tile.RgbaBytes[3] == 0,
+                    $"Outer padded corner stays transparent (A={tile.RgbaBytes[3]})");
+            }
+
+            // Long 72m diagonal highway line: 4x4 grid has 16 cells, diagonal should only emit ~4-8 occupied tiles (empty cells skipped!)
+            var diagSet = new JunctionMeshSet();
+            MeshData diagWhite = diagSet.GetOrCreate(MarkingColor.White);
+            for (int seg = 0; seg < 18; seg++)
+            {
+                float d0 = seg * 4f, d1 = (seg + 1) * 4f;
+                int a0 = diagWhite.AddVertex(new Vec3(d0, 15f + seg * 0.05f, d0), Vec3.Up);
+                int a1 = diagWhite.AddVertex(new Vec3(d0 + 0.3f, 15f + seg * 0.05f, d0 - 0.3f), Vec3.Up);
+                int a2 = diagWhite.AddVertex(new Vec3(d1 + 0.3f, 15f + (seg + 1) * 0.05f, d1 - 0.3f), Vec3.Up);
+                int a3 = diagWhite.AddVertex(new Vec3(d1, 15f + (seg + 1) * 0.05f, d1), Vec3.Up);
+                diagWhite.AddQuadFacing(a0, a1, a2, a3, Vec3.Up);
+            }
+            var diagTiles = DecalRasterizer.BakeTiles(diagSet);
+            Check(diagTiles.Count >= 4 && diagTiles.Count <= 12,
+                $"72m diagonal highway corridor skips empty tiles (emitted {diagTiles.Count} tight tiles instead of 16)");
         }
     }
 }
