@@ -947,8 +947,9 @@ namespace JunctionMarkings
 
         private void UpdatePickJunction(Entity hitEntity, float3 hitPos, bool click, OverlayRenderSystem.Buffer overlay)
         {
-            if (ActiveEntry != null)
-                DrawSelectedJunctionContour(ActiveEntry, overlay);
+            var curEntry = ActiveEntry;
+            if (curEntry != null && curEntry.Workspace != null)
+                DrawSelectedJunctionContour(curEntry, overlay);
 
             bool shift = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
             Entity hitEdge = ResolveRoadEdgeForCorridor(hitEntity, new Vec3(hitPos.x, hitPos.y, hitPos.z), null, null);
@@ -977,13 +978,13 @@ namespace JunctionMarkings
                 // Auto mode:
                 // - When Shift is held with an active road-segment AND hovering a junction node within pick radius -> allow promoting to Hybrid!
                 // - When Shift is held with an active junction/hybrid AND hovering an adjacent road edge outside node core -> allow absorbing edge into Hybrid!
-                if (shift && ActiveEntry != null)
+                if (shift && curEntry != null && curEntry.Workspace != null)
                 {
-                    if (ActiveEntry.Workspace.IsRoadSegment && editableNode && nodeDist <= nodePickRadius)
+                    if (curEntry.Workspace.IsRoadSegment && editableNode && nodeDist <= nodePickRadius)
                         pickEdge = false;
-                    else if (!ActiveEntry.Workspace.IsRoadSegment && hitEdge != Entity.Null && (!editableNode || nodeDist > nodePickRadius))
+                    else if (!curEntry.Workspace.IsRoadSegment && hitEdge != Entity.Null && (!editableNode || nodeDist > nodePickRadius))
                         pickEdge = true;
-                    else if (ActiveEntry.Workspace.IsRoadSegment && hitEdge != Entity.Null)
+                    else if (curEntry.Workspace.IsRoadSegment && hitEdge != Entity.Null)
                         pickEdge = true;
                     else if (hitEdge != Entity.Null && (!editableNode || nodeDist > nodePickRadius))
                         pickEdge = true;
@@ -997,9 +998,9 @@ namespace JunctionMarkings
             if (pickEdge && hitEdge != Entity.Null)
             {
                 // Hybrid Shift-attach: active entry is a junction/hybrid (Nodes > 0) and user Shift-clicks an adjacent road edge!
-                if (shift && ActiveEntry != null && !ActiveEntry.Workspace.IsRoadSegment && ActiveEntry.Nodes.Count > 0)
+                if (shift && curEntry != null && curEntry.Workspace != null && !curEntry.Workspace.IsRoadSegment && curEntry.Nodes.Count > 0)
                 {
-                    var nextEdges = new List<Entity>(ActiveEntry.Edges);
+                    var nextEdges = new List<Entity>(curEntry.Edges);
                     bool removing = nextEdges.Contains(hitEdge);
                     if (removing) nextEdges.Remove(hitEdge);
                     else nextEdges.Add(hitEdge);
@@ -1012,19 +1013,19 @@ namespace JunctionMarkings
 
                     StatusHint = removing
                         ? $"Shift+左键从联合选区移除此路段（剩余 {nextEdges.Count} 段）"
-                        : $"Shift+左键将此路段并入当前路口联合编辑（{ActiveEntry.Nodes.Count} 路口 + {nextEdges.Count} 段，跨接缝连续画线与填充）";
+                        : $"Shift+左键将此路段并入当前路口联合编辑（{curEntry.Nodes.Count} 路口 + {nextEdges.Count} 段，跨接缝连续画线与填充）";
 
                     if (click)
                     {
                         var render = JunctionRenderSystem.Instance;
-                        if (render != null && render.ExpandHybridForEntry(ActiveEntry, ActiveEntry.Nodes, nextEdges))
+                        if (render != null && render.ExpandHybridForEntry(curEntry, curEntry.Nodes, nextEdges))
                         {
+                            ActiveKey = curEntry.Key;
                             // Remove any untouched standalone empty single-edge stub matching hitEdge
                             if (!removing)
-                                RemoveEmptyStandaloneEdgeEntry(render, hitEdge, ActiveEntry.Key);
-                            ActiveKey = ActiveEntry.Key;
-                            StatusHint = nextEdges.Count > 0
-                                ? $"已合并为联合区域（{ActiveEntry.Nodes.Count} 路口 + {nextEdges.Count} 段道路）— 右键或点「完成扩选」开始跨区画线"
+                                RemoveEmptyStandaloneEdgeEntry(render, hitEdge, curEntry.Key);
+                            StatusHint = curEntry.Edges.Count > 0
+                                ? $"已合并为联合区域（{curEntry.Nodes.Count} 路口 + {curEntry.Edges.Count} 段道路）— 右键或点「完成扩选」开始跨区画线"
                                 : "已恢复为单路口选区";
                             UiRevision++;
                         }
@@ -1032,8 +1033,8 @@ namespace JunctionMarkings
                     return;
                 }
 
-                List<Entity> edges = shift && ActiveEntry?.Workspace?.IsRoadSegment == true
-                    ? BuildModifiedCluster(ActiveEntry.Edges, hitEdge)
+                List<Entity> edges = shift && curEntry?.Workspace?.IsRoadSegment == true
+                    ? BuildModifiedCluster(curEntry.Edges, hitEdge)
                     : new List<Entity> { hitEdge };
 
                 var hoverCol = new Color(0.22f, 0.90f, 0.98f, 0.88f);
@@ -1046,12 +1047,12 @@ namespace JunctionMarkings
 
                 if (click)
                 {
-                    var prevEntry = ActiveEntry;
+                    var prevEntry = curEntry;
                     var entry = JunctionRenderSystem.Instance?.GetOrCreateForEdges(edges);
                     if (entry != null)
                     {
                         // If user Shift-chained an untouched single edge into a multi-edge chain, clean up the empty single-edge entry
-                        if (shift && prevEntry != null && prevEntry != entry && prevEntry.Workspace.IsRoadSegment &&
+                        if (shift && prevEntry != null && prevEntry != entry && prevEntry.Workspace != null && prevEntry.Workspace.IsRoadSegment &&
                             prevEntry.Workspace.Fillers.Count == 0 && prevEntry.Workspace.Symbols.Count == 0 &&
                             !prevEntry.Workspace.Curves.Exists(c => !c.IsBoundary || c.Rules.Count > 0))
                         {
@@ -1072,7 +1073,7 @@ namespace JunctionMarkings
 
             if (node == Entity.Null)
             {
-                StatusHint = ActiveEntry != null
+                StatusHint = curEntry != null
                     ? "扩选模式：Shift+左键合并相邻路段或路口（右键返回画线）"
                     : PickTargetFilter == 2
                         ? "仅选路段模式：将鼠标移到任意普通道路或高架桥段上左键选定（Shift+左键串选多段）"
@@ -1081,41 +1082,42 @@ namespace JunctionMarkings
             }
 
             // Hybrid Shift-promote: active entry is a Road Segment and user Shift-clicks an adjacent junction node!
-            if (shift && ActiveEntry != null && ActiveEntry.Workspace.IsRoadSegment && ActiveEntry.Edges.Count > 0)
+            if (shift && curEntry != null && curEntry.Workspace != null && curEntry.Workspace.IsRoadSegment && curEntry.Edges.Count > 0)
             {
                 var hybridCol = new Color(0.85f, 0.35f, 1.0f, 0.94f);
                 float3 np = transitionNode
                     ? new float3(transCenter.X, transCenter.Y, transCenter.Z)
                     : EntityManager.GetComponentData<Node>(node).m_Position;
                 DrawRingOverlay(overlay, np + new float3(0, 0.22f, 0), 8.0f, hybridCol, 0.38f);
-                for (int i = 0; i < ActiveEntry.Edges.Count; i++)
-                    DrawEdgeOutlineOverlay(overlay, ActiveEntry.Edges[i], hybridCol, 0.36f);
-                StatusHint = $"Shift+左键将此路口并入当前 {ActiveEntry.Edges.Count} 段道路形成联合编辑区";
+                for (int i = 0; i < curEntry.Edges.Count; i++)
+                    DrawEdgeOutlineOverlay(overlay, curEntry.Edges[i], hybridCol, 0.36f);
+                StatusHint = $"Shift+左键将此路口并入当前 {curEntry.Edges.Count} 段道路形成联合编辑区";
                 if (click)
                 {
                     var render = JunctionRenderSystem.Instance;
                     var nextNodes = new List<Entity> { node };
-                    if (render != null && render.ExpandHybridForEntry(ActiveEntry, nextNodes, ActiveEntry.Edges))
+                    if (render != null && render.ExpandHybridForEntry(curEntry, nextNodes, curEntry.Edges))
                     {
-                        ActiveKey = ActiveEntry.Key;
-                        StatusHint = $"已合并为联合区域（1 路口 + {ActiveEntry.Edges.Count} 段道路）— 右键或点「完成扩选」开始跨区画线";
+                        ActiveKey = curEntry.Key;
+                        StatusHint = $"已合并为联合区域（{curEntry.Nodes.Count} 路口 + {curEntry.Edges.Count} 段道路）— 右键或点「完成扩选」开始跨区画线";
                         UiRevision++;
                     }
                 }
                 return;
             }
 
-            List<Entity> cluster = shift && ActiveEntry != null && !ActiveEntry.Workspace.IsRoadSegment
-                ? BuildModifiedCluster(ActiveEntry.Nodes, node)
+            List<Entity> cluster = shift && curEntry != null && curEntry.Workspace != null && !curEntry.Workspace.IsRoadSegment
+                ? BuildModifiedCluster(curEntry.Nodes, node)
                 : JunctionExtractor.DetectRoundaboutCluster(EntityManager, node);
 
             // Draw clean hollow ring highlight over hovered candidate node(s) so road markings underneath stay visible
             var nodeHoverCol = new Color(0.22f, 0.90f, 0.98f, 0.85f);
             for (int i = 0; i < cluster.Count; i++)
             {
+                if (!EntityManager.TryGetComponent(cluster[i], out Node clusterNode)) continue;
                 float3 p = transitionNode && cluster.Count == 1
                     ? new float3(transCenter.X, transCenter.Y, transCenter.Z)
-                    : EntityManager.GetComponentData<Node>(cluster[i]).m_Position;
+                    : clusterNode.m_Position;
                 float r = EntityManager.TryGetComponent(cluster[i], out Roundabout rb)
                     ? math.max(8f, rb.m_Radius)
                     : (transitionNode && cluster.Count == 1 ? Math.Max(7.5f, transSpan * 0.50f) : 7.5f);
@@ -1133,12 +1135,12 @@ namespace JunctionMarkings
 
             if (click)
             {
-                if (shift && ActiveEntry != null && !ActiveEntry.Workspace.IsRoadSegment && ActiveEntry.Edges.Count > 0)
+                if (shift && curEntry != null && curEntry.Workspace != null && !curEntry.Workspace.IsRoadSegment && curEntry.Edges.Count > 0)
                 {
-                    if (JunctionRenderSystem.Instance?.ExpandHybridForEntry(ActiveEntry, cluster, ActiveEntry.Edges) == true)
+                    if (JunctionRenderSystem.Instance?.ExpandHybridForEntry(curEntry, cluster, curEntry.Edges) == true)
                     {
-                        ActiveKey = ActiveEntry.Key;
-                        StatusHint = $"已更新联合区域（{ActiveEntry.Nodes.Count} 路口 + {ActiveEntry.Edges.Count} 段道路）";
+                        ActiveKey = curEntry.Key;
+                        StatusHint = $"已更新联合区域（{curEntry.Nodes.Count} 路口 + {curEntry.Edges.Count} 段道路）";
                         UiRevision++;
                     }
                     return;

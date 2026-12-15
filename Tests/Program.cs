@@ -1366,6 +1366,36 @@ namespace JunctionMarkings.Tests
             bool hasSplice = wsExact.Anchors.Exists(a => a.Id.StartsWith("rb_s", StringComparison.Ordinal) && Vec2.Distance(a.Position.XZ, splicePt.XZ) < 0.25f);
             Check(Math.Abs(wsExact.RoundaboutInnerRadius - 8.2f) < 0.01f && hasCurb && hasSplice,
                 $"Preserves exact m_MiddleRadius-1.0 curb ring (r=8.34m) and extracts SecondaryLane splice anchor (curb={hasCurb}, splice={hasSplice})");
+
+            // Wide 6m unmarked dark-asphalt carriageway (inner curb 8.5m -> bike border 14.5m) auto-subdivides into mid-lane divider ring + gore anchors + 1-click AutoSkeleton gores!
+            var wsWide = new JunctionWorkspace
+            {
+                Key = "test_rb_subdiv",
+                Center = Vec3.Zero,
+                Radius = 25f,
+                IsVanillaRoundabout = true,
+                RoundaboutOuterRadius = 21.0f,
+                RoundaboutInnerRadius = 8.5f
+            };
+            for (int i = 0; i < 4; i++)
+            {
+                float a = armAngs[i];
+                var seam = new Vec3((float)Math.Cos(a) * 21f, 0f, (float)Math.Sin(a) * 21f);
+                var inward = new Vec2(-(float)Math.Cos(a), -(float)Math.Sin(a));
+                wsWide.Arms.Add(new ArmInfo { ArmIndex = i, SeamCenter = seam, InwardDir = inward, TotalWidth = 10f, IncomingLaneSlots = { 0 }, OutgoingLaneSlots = { 1 } });
+                wsWide.Anchors.Add(new JunctionAnchor { Id = $"a{i}_0_1", Kind = AnchorKind.LaneDivider, ArmIndex = i, LaneSlot = 1, Position = seam, DefaultPosition = seam, InwardDir = inward, IsIncoming = true, IsOutgoing = true });
+            }
+            wsWide.ReferenceCurves.Add(new ReferenceCurve { Priority = 0, Curve = MakeQ1Arc(14.5f) });
+            wsWide.ReferenceCurves.Add(new ReferenceCurve { Priority = 0, Curve = MakeQ1Arc(16.5f) });
+            wsWide.PopulateVanillaRoundaboutRingAnchors(null);
+            bool hasMidAsphaltRing = wsWide.Anchors.Exists(a => a.Id.StartsWith("rb_r", StringComparison.Ordinal) && Math.Abs(a.Position.XZ.Length - 11.57f) < 0.35f);
+            bool hasGoreFlanks = wsWide.Anchors.Exists(a => a.Id == "rb_g0_L") && wsWide.Anchors.Exists(a => a.Id == "rb_g0_R");
+            Check(hasMidAsphaltRing && hasGoreFlanks,
+                $"Auto-subdivides 6m unmarked asphalt into mid-lane ring (~11.57m) & arm gore flank anchors (mid={hasMidAsphaltRing}, gores={hasGoreFlanks})");
+
+            AutoSkeleton.Generate(wsWide, clearExisting: true);
+            Check(wsWide.Fillers.Count >= 4 && wsWide.Curves.Count >= 20,
+                $"1-click roundabout AutoSkeleton emits concentric rings + 4 hatched entry gore triangles (curves={wsWide.Curves.Count}, fillers={wsWide.Fillers.Count})");
         }
 
         private static void TestDiagonalExitArrows()

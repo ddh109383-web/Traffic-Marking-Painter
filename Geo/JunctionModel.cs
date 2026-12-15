@@ -980,7 +980,27 @@ namespace JunctionMarkings.Geo
                     rings.Add((cand.Radius, cand.Kind, cand.Priority, 1));
                 }
             }
-            if (rings.Count > 4) rings.RemoveRange(4, rings.Count - 4);
+            // Subdivide any wide unmarked dark-asphalt carriageway gap (>= 4.6m) into equal ~3.2m concentric lane-divider rings
+            // so 2-lane, 3-lane, and 4-lane roundabouts ALWAYS have crisp concentric lane divider anchors inside the asphalt!
+            var subdividedRings = new List<(float Radius, AnchorKind Kind, int Priority, int Count)>(rings.Count + 3);
+            for (int i = 0; i < rings.Count; i++)
+            {
+                subdividedRings.Add(rings[i]);
+                if (i + 1 < rings.Count)
+                {
+                    float r0 = rings[i].Radius;
+                    float r1 = rings[i + 1].Radius;
+                    float gap = r1 - r0;
+                    if (gap >= 4.6f)
+                    {
+                        int lanes = Math.Max(2, Math.Min(4, (int)Math.Round(gap / 3.2f)));
+                        for (int d = 1; d < lanes; d++)
+                            subdividedRings.Add((r0 + gap * d / lanes, AnchorKind.LaneDivider, 2, 1));
+                    }
+                }
+            }
+            rings = subdividedRings;
+            if (rings.Count > 6) rings.RemoveRange(6, rings.Count - 6);
 
             // 2. Build deterministic polar angles (at every arm azimuth + midpoints, subdividing any > 100° span)
             var armAngles = new List<double>();
@@ -1121,6 +1141,49 @@ namespace JunctionMarkings.Geo
                     DefaultPosition = pos,
                     InwardDir = Vec2.Zero
                 });
+            }
+
+            // 5. Emit symmetric arm-mouth gore flanking anchors on the outermost circulatory ring
+            //    for any 2-way arm that doesn't already have flanking SecondaryLane splice points!
+            if (rings.Count >= 2)
+            {
+                float outerRingR = rings[rings.Count - 1].Radius;
+                for (int i = 0; i < Arms.Count; i++)
+                {
+                    ArmInfo arm = Arms[i];
+                    if (arm.IncomingLaneSlots.Count == 0 || arm.OutgoingLaneSlots.Count == 0) continue;
+                    Vec2 dArm = arm.SeamCenter.XZ - c;
+                    if (dArm.Length < outerRingR + 1.0f) continue;
+                    double armAng = Math.Atan2(dArm.Z, dArm.X);
+                    double dAng = Math.Min(0.28, Math.Max(0.11, (Math.Min(Math.Max(arm.TotalWidth, 6f), 14f) * 0.24) / Math.Max(4.0, outerRingR)));
+                    for (int side = -1; side <= 1; side += 2)
+                    {
+                        double ang = armAng + side * dAng;
+                        Vec2 xz = new Vec2(c.X + (float)Math.Cos(ang) * outerRingR, c.Z + (float)Math.Sin(ang) * outerRingR);
+                        bool nearAny = false;
+                        for (int k = 0; k < Anchors.Count; k++)
+                        {
+                            if (Vec2.DistanceSq(Anchors[k].Position.XZ, xz) < 0.85f * 0.85f)
+                            {
+                                nearAny = true;
+                                break;
+                            }
+                        }
+                        if (nearAny) continue;
+                        float y = surface != null ? surface.SampleY(xz.X, xz.Z, Center.Y) : Center.Y;
+                        Vec3 pos = new Vec3(xz.X, y, xz.Z);
+                        Anchors.Add(new JunctionAnchor
+                        {
+                            Id = $"rb_g{arm.ArmIndex}_{(side < 0 ? "L" : "R")}",
+                            Kind = AnchorKind.LaneDivider,
+                            ArmIndex = -1,
+                            LaneSlot = 5000 + arm.ArmIndex * 2 + (side < 0 ? 0 : 1),
+                            Position = pos,
+                            DefaultPosition = pos,
+                            InwardDir = Vec2.Zero
+                        });
+                    }
+                }
             }
         }
 

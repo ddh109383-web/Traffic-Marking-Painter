@@ -192,7 +192,94 @@ namespace JunctionMarkings.Geo
 
         private static void EmitVanillaRoundaboutRings(JunctionWorkspace ws, Func<string, string> nextId)
         {
-            // Place a smooth 4-quarter circular dashed lane divider at mid-ring radius (inner + 3.5m)
+            // Group extracted deterministic concentric ring anchors (rb_r{ringIdx}_{angIdx})
+            var ringsByIdx = new SortedDictionary<int, List<JunctionAnchor>>();
+            for (int i = 0; i < ws.Anchors.Count; i++)
+            {
+                JunctionAnchor a = ws.Anchors[i];
+                if (a.Id == null || !a.Id.StartsWith("rb_r", StringComparison.Ordinal)) continue;
+                int us = a.Id.IndexOf('_', 4);
+                if (us <= 4) continue;
+                if (!int.TryParse(a.Id.Substring(4, us - 4), out int ri)) continue;
+                if (!ringsByIdx.TryGetValue(ri, out var list))
+                    ringsByIdx[ri] = list = new List<JunctionAnchor>();
+                list.Add(a);
+            }
+
+            if (ringsByIdx.Count >= 2)
+            {
+                Vec2 c = ws.Center.XZ;
+                var ringList = new List<(int Idx, float MeanR, List<JunctionAnchor> Anchors)>();
+                foreach (var kv in ringsByIdx)
+                {
+                    if (kv.Value.Count < 4) continue;
+                    kv.Value.Sort((a, b) =>
+                        Math.Atan2(a.Position.Z - c.Z, a.Position.X - c.X)
+                            .CompareTo(Math.Atan2(b.Position.Z - c.Z, b.Position.X - c.X)));
+                    float sumR = 0f;
+                    for (int ai = 0; ai < kv.Value.Count; ai++)
+                        sumR += Vec2.Distance(kv.Value[ai].Position.XZ, c);
+                    ringList.Add((kv.Key, sumR / kv.Value.Count, kv.Value));
+                }
+
+                if (ringList.Count >= 2)
+                {
+                    // Emit inner curb solid ring (ring 0) + dashed circulatory lane dividers for interior rings
+                    int lastIdx = ringList.Count - 1;
+                    for (int r = 0; r < ringList.Count; r++)
+                    {
+                        bool isInnerCurb = r == 0;
+                        bool isOutermost = r == lastIdx && ringList.Count >= 3;
+                        // Skip outermost bike-edge/outer-curb circle when 3+ rings exist (so we don't draw a full circle blocking arm mouths!)
+                        if (isOutermost) continue;
+
+                        var anchors = ringList[r].Anchors;
+                        for (int i = 0; i < anchors.Count; i++)
+                        {
+                            JunctionAnchor a0 = anchors[i];
+                            JunctionAnchor a1 = anchors[(i + 1) % anchors.Count];
+                            var curve = new MarkingCurve
+                            {
+                                Id = nextId(isInnerCurb ? "curb" : "ringc"),
+                                StartAnchorId = a0.Id,
+                                EndAnchorId = a1.Id,
+                                IsBoundary = false
+                            };
+                            curve.Rules.Add(new CurveRule
+                            {
+                                Id = nextId("r"),
+                                FromT = 0f,
+                                ToT = 1f,
+                                Style = isInnerCurb
+                                    ? new LineStyle
+                                    {
+                                        Kind = LineStyleKind.Solid,
+                                        Color = MarkingColor.White,
+                                        Width = 0.16f,
+                                        Layer = 1
+                                    }
+                                    : new LineStyle
+                                    {
+                                        Kind = LineStyleKind.Dashed,
+                                        Color = MarkingColor.White,
+                                        Width = 0.15f,
+                                        DashLength = 2.0f,
+                                        GapLength = 2.0f,
+                                        Layer = 1
+                                    }
+                            });
+                            ws.Curves.Add(curve);
+                        }
+                    }
+
+                    // Emit crisp curved white-hatched triangular entry gore islands at every 2-way arm mouth!
+                    float outerRingR = ringList[ringList.Count - 1].MeanR;
+                    EmitRoundaboutEntryGores(ws, outerRingR, nextId);
+                    return;
+                }
+            }
+
+            // Fallback for synthetic workspaces without extracted rb_r* anchors: 4-quarter circular dashed divider
             float ringR = ws.RoundaboutInnerRadius + 3.4f;
             float outerR = Math.Max(ringR + 3.2f, ws.Radius * 0.72f);
             if (ringR >= outerR - 0.8f) return;
@@ -221,7 +308,7 @@ namespace JunctionMarkings.Geo
                 Vec3 a = pts[i].Position;
                 Vec3 d = pts[next].Position;
                 Vec3 b = new Vec3(a.X + tans[i].X * (ringR * k), a.Y, a.Z + tans[i].Z * (ringR * k));
-                Vec3 c = new Vec3(d.X - tans[next].X * (ringR * k), d.Y, d.Z - tans[next].Z * (ringR * k));
+                Vec3 cc = new Vec3(d.X - tans[next].X * (ringR * k), d.Y, d.Z - tans[next].Z * (ringR * k));
 
                 var curve = new MarkingCurve
                 {
@@ -229,14 +316,13 @@ namespace JunctionMarkings.Geo
                     StartAnchorId = pts[i].Id,
                     EndAnchorId = pts[next].Id,
                     IsBoundary = false,
-                    Geometry = new CubicBezier(a, b, c, d),
+                    Geometry = new CubicBezier(a, b, cc, d),
                     StartHandleScale = 1f,
                     EndHandleScale = 1f
                 };
-                // Compute explicit handle offsets relative to auto-connect so RebuildCurveGeometries preserves exact circle
                 CubicBezier autoConn = CubicBezier.Connect(a, tans[i], d, -tans[next]);
                 curve.StartHandleOffset = (b - autoConn.B).XZ;
-                curve.EndHandleOffset = (c - autoConn.C).XZ;
+                curve.EndHandleOffset = (cc - autoConn.C).XZ;
 
                 curve.Rules.Add(new CurveRule
                 {
@@ -254,6 +340,115 @@ namespace JunctionMarkings.Geo
                     }
                 });
                 ws.Curves.Add(curve);
+            }
+        }
+
+        private static void EmitRoundaboutEntryGores(JunctionWorkspace ws, float outerRingR, Func<string, string> nextId)
+        {
+            Vec2 c = ws.Center.XZ;
+            for (int i = 0; i < ws.Arms.Count; i++)
+            {
+                ArmInfo arm = ws.Arms[i];
+                if (arm.IncomingLaneSlots.Count == 0 || arm.OutgoingLaneSlots.Count == 0) continue;
+
+                // Find arm centerline divider anchor
+                JunctionAnchor centerA = null;
+                float bestDist = float.MaxValue;
+                for (int k = 0; k < ws.Anchors.Count; k++)
+                {
+                    JunctionAnchor a = ws.Anchors[k];
+                    if (a.ArmIndex != arm.ArmIndex || a.Kind != AnchorKind.LaneDivider) continue;
+                    float d = Vec2.Distance(a.Position.XZ, arm.SeamCenter.XZ);
+                    if (a.IsIncoming && a.IsOutgoing) d -= 2.0f;
+                    if (d < bestDist) { bestDist = d; centerA = a; }
+                }
+                if (centerA == null) continue;
+
+                // Find left & right flanking anchors on the outer circulatory ring (rb_g* or rb_s* within ±25° of armAngle)
+                Vec2 dArm = centerA.Position.XZ - c;
+                if (dArm.Length < outerRingR + 1.2f) continue;
+                double armAng = Math.Atan2(dArm.Z, dArm.X);
+
+                JunctionAnchor leftA = ws.FindAnchor($"rb_g{arm.ArmIndex}_L");
+                JunctionAnchor rightA = ws.FindAnchor($"rb_g{arm.ArmIndex}_R");
+                if (leftA == null || rightA == null)
+                {
+                    float bestNeg = float.MaxValue, bestPos = float.MaxValue;
+                    for (int k = 0; k < ws.Anchors.Count; k++)
+                    {
+                        JunctionAnchor a = ws.Anchors[k];
+                        if (a.ArmIndex >= 0 || a.Id == null || (!a.Id.StartsWith("rb_s", StringComparison.Ordinal) && !a.Id.StartsWith("rb_g", StringComparison.Ordinal)))
+                            continue;
+                        float r = Vec2.Distance(a.Position.XZ, c);
+                        if (Math.Abs(r - outerRingR) > 1.8f) continue;
+                        double da = Math.Atan2(a.Position.Z - c.Z, a.Position.X - c.X) - armAng;
+                        while (da <= -Math.PI) da += Math.PI * 2.0;
+                        while (da > Math.PI) da -= Math.PI * 2.0;
+                        if (da < -0.05 && da > -0.45 && (float)Math.Abs(da) < bestNeg)
+                        {
+                            bestNeg = (float)Math.Abs(da);
+                            if (leftA == null) leftA = a;
+                        }
+                        else if (da > 0.05 && da < 0.45 && (float)Math.Abs(da) < bestPos)
+                        {
+                            bestPos = (float)Math.Abs(da);
+                            if (rightA == null) rightA = a;
+                        }
+                    }
+                }
+                if (leftA == null || rightA == null || leftA == rightA) continue;
+
+                // Build the 3 enclosing curved edges of the entry gore triangle
+                var cLeft = new MarkingCurve { Id = nextId("goreL"), StartAnchorId = centerA.Id, EndAnchorId = leftA.Id };
+                var cRight = new MarkingCurve { Id = nextId("goreR"), StartAnchorId = centerA.Id, EndAnchorId = rightA.Id };
+                var cBase = new MarkingCurve { Id = nextId("goreB"), StartAnchorId = leftA.Id, EndAnchorId = rightA.Id };
+                var solidWhite = new LineStyle { Kind = LineStyleKind.Solid, Color = MarkingColor.White, Width = 0.16f, Layer = 1 };
+                cLeft.Rules.Add(new CurveRule { Id = nextId("r"), Style = solidWhite.Clone() });
+                cRight.Rules.Add(new CurveRule { Id = nextId("r"), Style = solidWhite.Clone() });
+                cBase.Rules.Add(new CurveRule { Id = nextId("r"), Style = solidWhite.Clone() });
+                ws.Curves.Add(cLeft);
+                ws.Curves.Add(cRight);
+                ws.Curves.Add(cBase);
+
+                // Sample curved gore polygon immediately and add crisp white hatched filler
+                CubicBezier bL = ws.ConnectAnchors(centerA.Position, centerA.InwardDir, leftA.Position, leftA.InwardDir);
+                CubicBezier bR = ws.ConnectAnchors(centerA.Position, centerA.InwardDir, rightA.Position, rightA.InwardDir);
+                CubicBezier bB = ws.ConnectAnchors(leftA.Position, leftA.InwardDir, rightA.Position, rightA.InwardDir);
+                var poly = new List<Vec2>(28);
+                for (int s = 0; s < 8; s++) poly.Add(bL.EvaluateXZ(s / 8f));
+                for (int s = 0; s < 8; s++) poly.Add(bB.EvaluateXZ(s / 8f));
+                for (int s = 0; s < 8; s++) poly.Add(bR.EvaluateXZ(1f - s / 8f));
+                poly = FillerMeshGenerator.CleanCCW(poly);
+                float area = PlanarTopology.SignedArea(poly);
+                if (poly.Count >= 3 && area >= 1.2f && area <= 60.0f)
+                {
+                    Vec2 centroid = Vec2.Zero;
+                    for (int p = 0; p < poly.Count; p++) centroid += poly[p];
+                    centroid *= 1f / poly.Count;
+
+                    // Orient hatch stripes perpendicular to the arm inward direction (crisp European/Chinese roundabout look!)
+                    float armDeg = (float)(Math.Atan2(arm.InwardDir.X, arm.InwardDir.Z) * 180.0 / Math.PI);
+                    float stripeDeg = ((armDeg + 90f) % 360f + 360f) % 360f;
+                    var filler = new AreaFiller
+                    {
+                        Id = nextId("gorefill"),
+                        Kind = FillerKind.Hatch,
+                        Color = MarkingColor.White,
+                        BorderColor = MarkingColor.White,
+                        DrawBorder = true,
+                        BorderWidth = 0.16f,
+                        StripeWidth = 0.30f,
+                        StripeSpacing = 0.80f,
+                        AngleDeg = stripeDeg,
+                        Layer = 0,
+                        SeedPoint = centroid
+                    };
+                    filler.BoundaryArcs.Add(new BoundaryArcRef { CurveId = cLeft.Id, T0 = 0f, T1 = 1f });
+                    filler.BoundaryArcs.Add(new BoundaryArcRef { CurveId = cBase.Id, T0 = 0f, T1 = 1f });
+                    filler.BoundaryArcs.Add(new BoundaryArcRef { CurveId = cRight.Id, T0 = 1f, T1 = 0f });
+                    filler.FallbackPolygon.AddRange(poly);
+                    ws.Fillers.Add(filler);
+                }
             }
         }
 

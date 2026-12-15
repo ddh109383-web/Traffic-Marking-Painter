@@ -163,9 +163,28 @@ namespace JunctionMarkings
             if (entry == null || entry.Workspace == null || nextNodes == null || nextNodes.Count == 0)
                 return false;
 
+            // Snapshot inputs before mutating entry.Nodes / entry.Edges (callers may pass entry.Nodes or entry.Edges directly!)
+            var nodeSnapshot = new List<Entity>(nextNodes.Count);
+            for (int i = 0; i < nextNodes.Count; i++)
+            {
+                if (nextNodes[i] != Entity.Null && !nodeSnapshot.Contains(nextNodes[i]))
+                    nodeSnapshot.Add(nextNodes[i]);
+            }
+            if (nodeSnapshot.Count == 0) return false;
+
+            var edgeSnapshot = new List<Entity>(nextEdges != null ? nextEdges.Count : 0);
+            if (nextEdges != null)
+            {
+                for (int i = 0; i < nextEdges.Count; i++)
+                {
+                    if (nextEdges[i] != Entity.Null && !edgeSnapshot.Contains(nextEdges[i]))
+                        edgeSnapshot.Add(nextEdges[i]);
+                }
+            }
+
             string oldKey = entry.Key;
             SavedJunctionDto snap = JunctionStoreCodec.Export(entry.Workspace);
-            if (!JunctionExtractor.Extract(EntityManager, nextNodes, nextEdges, out JunctionWorkspace freshWs, out SurfaceField freshSurf))
+            if (!JunctionExtractor.Extract(EntityManager, nodeSnapshot, edgeSnapshot, out JunctionWorkspace freshWs, out SurfaceField freshSurf))
                 return false;
             JunctionStoreCodec.ApplyToWorkspace(snap, freshWs);
 
@@ -181,16 +200,9 @@ namespace JunctionMarkings
             }
 
             entry.Nodes.Clear();
-            entry.Nodes.AddRange(nextNodes);
+            entry.Nodes.AddRange(nodeSnapshot);
             entry.Edges.Clear();
-            if (nextEdges != null)
-            {
-                for (int i = 0; i < nextEdges.Count; i++)
-                {
-                    if (nextEdges[i] != Entity.Null && !entry.Edges.Contains(nextEdges[i]))
-                        entry.Edges.Add(nextEdges[i]);
-                }
-            }
+            entry.Edges.AddRange(edgeSnapshot);
             entry.Workspace = freshWs;
             entry.Surface = freshSurf;
             entry.Dirty = true;

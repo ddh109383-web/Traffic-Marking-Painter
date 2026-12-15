@@ -29,11 +29,13 @@ A standalone, **100% cosmetic** road, junction, and roundabout marking studio fo
   <Screenshot Value="Assets/Cover/TrafficMarkingPainter_Showcase.jpg" />
   <Tag Value="Code Mod" />
   <ForumLink Value="https://forum.paradoxplaza.com/forum/threads/traffic-marking-painter-support-bug-reports-feedback.1955202/" />
-  <ModVersion Value="0.3.5" />
+  <ModVersion Value="0.3.6" />
   <GameVersion Value="1.*" />
-  <ChangeLog>- Fixed Shrinking Center Cyan Anchor on Single-Yellow Streets: Double-line sub-anchors are now emitted only for genuine wide double lines (&gt;= 0.30m) or 4+ lane opposite centerlines — 2-lane single-yellow streets keep their full-size center cyan anchor at any zoom. When double-line sub-anchors are shown (closer zoom &lt;= 16m or manual toggle), both center cyan and flanking gold dots render at a much clearer, easier-to-click size.
-- Reverse-Engineered Exact Vanilla Roundabout Geometry: Central island curb ring now uses CS2's exact EdgeNodeGeometry.m_MiddleRadius - 1.0m formula (sitting flush against the concrete island curb), extracts real SecondaryLane arm-to-ring splice anchors inside the carriageway, and prioritizes native CS2 entry/exit SubLane curves before geometric fallbacks.
-- 修复两车道单黄线拉近后中间蓝点变得极小的问题：双线子锚点改为仅在真正的双黄/宽双线（&gt;=0.30m）或四车道及以上对向中心线上生成，普通单黄线任何缩放下都保持正常大蓝点；显示双线子锚点时触发距离收紧至 16m 并大幅加大中心蓝点与左右金点的可视/可点尺寸。
-- 精确反推 CS2 原版环岛点位：内圈黄点改用游戏内部精确公式（EdgeNodeGeometry.m_MiddleRadius - 1.0m）紧贴中心花坛混凝土路缘，并自动提取原版标线在环道内的真实切入端点；路口连环道优先贴合游戏原生入环/出环弧线。</ChangeLog>
+  <ChangeLog>- Critical Bugfix for Hybrid Selection Expansion (+Expand): Fixed a NullReferenceException crash in UpdatePickJunction when Shift-clicking to combine a road/viaduct segment with an adjacent junction (caused by ActiveEntry becoming null right after ExpandHybridForEntry re-keyed E_/N_ to H_, and list aliasing wiping Nodes/Edges on Clear).
+- Multi-Lane Roundabout Concentric Divider Anchors &amp; Entry Gore Triangles: Wide unmarked roundabout carriageways (&gt;= 4.6m between inner curb and outer border) now automatically subdivide into evenly spaced ~3.2m concentric lane-divider anchor rings, and 2-way arm mouths receive symmetric outer-ring flanking anchors (rb_g*) for drawing curved entry/exit gore islands.
+- Upgraded 1-Click Roundabout Auto-Skeleton: Clicking "Generate Marking Skeleton" on a vanilla roundabout now lays down a complete editable multi-lane roundabout base — solid inner island border, concentric dashed circulatory lane dividers, curved white-hatched triangular entry gore islands at every 2-way arm, crosswalks, and circulatory arrows.
+- 严重崩溃修复（+扩选联合合并路段与路口）：修复在「+ 扩选」模式下按住 Shift 合并高架/路段与相邻路口时触发的 NullReferenceException 报错（根因：合并后区域键值从 E_/N_ 切换为 H_ 导致 ActiveEntry 瞬时空引用，且原列表传参 Clear 时误清空自身）。
+- 多车道环岛中间分道锚点 &amp; 入口导流三角切点：环岛内圈路缘到外圈边线之间宽于 4.6m 的无标线行车道现自动按 ~3.2m/车道等分出 1–3 圈同心青色分道锚点，并在每个双向路口外圈自动补齐左右对称导流三角切点，方便直接画出多层同心虚线、径向停止线与路口斜纹导流岛。
+- 升级原版环岛「一键生成标线骨架」：在原版环岛点一键骨架现在会直接铺好全套可编辑底稿（中心花坛白实线内圈 + 环道多层同心白虚线 + 每个双向路口的弧边斜纹导流三角 + 斑马线与环岛箭头），生成后可任意删改、换色或补加径向停止线。</ChangeLog>
   <ExternalLink Type="github" Url="https://github.com/ddh109383-web/Traffic-Marking-Painter" />
 </Publish>
