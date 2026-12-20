@@ -13,6 +13,128 @@ namespace JunctionMarkings.Geo
     /// </summary>
     public static class FillerMeshGenerator
     {
+        /// <summary>Max boundary deviation allowed when thinning densely sampled face outlines before triangulating.</summary>
+        public const float BoundaryTolerance = 0.01f;
+
+        /// <summary>
+        /// Projects fill points onto the road and reuses the vertex when the same XZ (1 mm) was already emitted, so neighbouring
+        /// triangles share vertices. One instance covers one pass at one layer; never reuse it across layers or fillers.
+        /// </summary>
+        private sealed class VertexWelder
+        {
+            private readonly Dictionary<long, int> m_Index = new Dictionary<long, int>();
+            private readonly MeshData m_Mesh;
+            private readonly SurfaceField m_Surface;
+            private readonly float m_HintY;
+            private readonly int m_Layer;
+
+            public VertexWelder(MeshData mesh, SurfaceField surface, float hintY, int layer)
+            {
+                m_Mesh = mesh;
+                m_Surface = surface;
+                m_HintY = hintY;
+                m_Layer = layer;
+            }
+
+            public int Add(Vec2 p)
+            {
+                long key = ((long)(int)Math.Round(p.X * 1000.0) << 32) | (uint)(int)Math.Round(p.Z * 1000.0);
+                if (m_Index.TryGetValue(key, out int idx)) return idx;
+                Vec3 v = m_Surface != null ? m_Surface.ProjectXZ(p, m_HintY, m_Layer) : new Vec3(p, m_HintY + Lift(m_Layer));
+                idx = m_Mesh.AddVertex(v, Vec3.Up);
+                m_Index[key] = idx;
+                return idx;
+            }
+
+            public void Triangle(Vec2 a, Vec2 b, Vec2 c)
+            {
+                int ia = Add(a), ib = Add(b), ic = Add(c);
+                if (ia != ib && ib != ic && ic != ia)
+                    m_Mesh.AddTriangleFacing(ia, ib, ic, Vec3.Up);
+            }
+        }
+
+        /// <summary>
+        /// Drops boundary points that lie within <paramref name="tolerance"/> of the remaining outline (Douglas-Peucker on a closed
+        /// ring). Long edges are safe: fill triangles and border quads are subdivided again when draped onto the road.
+        /// </summary>
+        public static List<Vec2> SimplifyClosed(List<Vec2> ring, float tolerance)
+        {
+            int n = ring.Count;
+            if (n < 8 || tolerance <= 0f) return ring;
+
+            int far = 0;
+            float farSq = -1f;
+            for (int i = 1; i < n; i++)
+            {
+                float dSq = Vec2.DistanceSq(ring[0], ring[i]);
+                if (dSq > farSq) { farSq = dSq; far = i; }
+            }
+
+            var keep = new bool[n];
+            keep[0] = keep[far] = true;
+            var spans = new Stack<(int From, int To)>();
+            spans.Push((0, far));
+            spans.Push((far, n)); // index n wraps to 0
+            while (spans.Count > 0)
+            {
+                var (from, to) = spans.Pop();
+                Vec2 a = ring[from], b = ring[to % n];
+                Vec2 ab = b - a;
+                float lenSq = ab.LengthSq;
+                float worst = tolerance * tolerance;
+                int split = -1;
+                for (int i = from + 1; i < to; i++)
+                {
+                    // Distance to the segment, not the infinite line: keeps spikes that overshoot the chord
+                    float t = lenSq > 1e-10f ? CubicBezier.Clamp(Vec2.Dot(ring[i] - a, ab) / lenSq, 0f, 1f) : 0f;
+                    float dSq = Vec2.DistanceSq(ring[i], a + ab * t);
+                    if (dSq > worst) { worst = dSq; split = i; }
+                }
+                if (split < 0) continue;
+                keep[split] = true;
+                spans.Push((from, split));
+                spans.Push((split, to));
+            }
+
+            var res = new List<Vec2>(n);
+            for (int i = 0; i < n; i++)
+                if (keep[i]) res.Add(ring[i]);
+
+            // Hairline shapes could collapse or self-touch; keep the original outline if the area moved noticeably
+            float before = PlanarTopology.SignedArea(ring);
+            return res.Count >= 3 && Math.Abs(PlanarTopology.SignedArea(res) - before) <= Math.Max(0.02f, before * 0.01f) ? res : ring;
+        }
+
+        /// <summary>
+        /// Inserts a point 0.6 m either side of every sharp corner. Border and inset offsets are mitred per vertex and clamped at
+        /// sharp gore tips; without these points the clamped offset would be interpolated along the whole adjoining straight edge.
+        /// </summary>
+        private static List<Vec2> PinSharpCorners(List<Vec2> ring)
+        {
+            const float reach = 0.6f;
+            int n = ring.Count;
+            var sharp = new bool[n];
+            for (int i = 0; i < n; i++)
+            {
+                Vec2 d0 = (ring[i] - ring[(i - 1 + n) % n]).Normalized();
+                Vec2 d1 = (ring[(i + 1) % n] - ring[i]).Normalized();
+                sharp[i] = Vec2.Dot(d0, d1) < 0.94f; // turns by more than ~20 deg
+            }
+            var res = new List<Vec2>(n + 16);
+            for (int i = 0; i < n; i++)
+            {
+                int j = (i + 1) % n;
+                Vec2 a = ring[i], b = ring[j];
+                res.Add(a);
+                float len = Vec2.Distance(a, b);
+                if (len < reach * 2.5f) continue;
+                if (sharp[i]) res.Add(Vec2.Lerp(a, b, reach / len));
+                if (sharp[j]) res.Add(Vec2.Lerp(a, b, 1f - reach / len));
+            }
+            return res;
+        }
+
         public static void EmitFiller(
             AreaFiller filler,
             IList<Vec2> boundaryPoly,
@@ -26,6 +148,7 @@ namespace JunctionMarkings.Geo
             List<Vec2> clean = CleanCCW(boundaryPoly);
             if (clean.Count < 3 || PlanarTopology.SignedArea(clean) < 0.05f)
                 return;
+            clean = PinSharpCorners(SimplifyClosed(clean, BoundaryTolerance));
 
             List<Vec2> fillPoly = filler.Inset > 0.01f ? InsetPolygon(clean, filler.Inset) ?? clean : clean;
             MeshData fillMesh = output.GetOrCreate(filler.Color);
@@ -83,47 +206,43 @@ namespace JunctionMarkings.Geo
             var tris = TriangulateSimpleCCW(ccwPoly);
             if (tris.Count == 0) return;
 
+            var weld = new VertexWelder(mesh, surface, hintY, layer);
             for (int i = 0; i + 2 < tris.Count; i += 3)
             {
-                EmitSubdividedTriangle(tris[i], tris[i + 1], tris[i + 2], 1.1f, hintY, layer, surface, mesh, 0);
+                EmitSubdividedTriangle(tris[i], tris[i + 1], tris[i + 2], 1.1f, weld, 0);
             }
         }
 
-        private static void EmitSubdividedTriangle(Vec2 a, Vec2 b, Vec2 c, float maxEdge, float hintY, int layer, SurfaceField surface, MeshData mesh, int depth)
+        private static void EmitSubdividedTriangle(Vec2 a, Vec2 b, Vec2 c, float maxEdge, VertexWelder weld, int depth)
         {
             float ab = Vec2.Distance(a, b);
             float bc = Vec2.Distance(b, c);
             float ca = Vec2.Distance(c, a);
             float longest = Math.Max(ab, Math.Max(bc, ca));
-            if (depth >= 5 || longest <= maxEdge)
+            // Deep enough to reach maxEdge on long triangles; every edge above maxEdge is halved from both sides, so no T-junctions
+            if (depth >= 16 || longest <= maxEdge)
             {
-                Vec3 va = surface != null ? surface.ProjectXZ(a, hintY, layer) : new Vec3(a, hintY + Lift(layer));
-                Vec3 vb = surface != null ? surface.ProjectXZ(b, hintY, layer) : new Vec3(b, hintY + Lift(layer));
-                Vec3 vc = surface != null ? surface.ProjectXZ(c, hintY, layer) : new Vec3(c, hintY + Lift(layer));
-                int ia = mesh.AddVertex(va, Vec3.Up);
-                int ib = mesh.AddVertex(vb, Vec3.Up);
-                int ic = mesh.AddVertex(vc, Vec3.Up);
-                mesh.AddTriangleFacing(ia, ib, ic, Vec3.Up);
+                weld.Triangle(a, b, c);
                 return;
             }
 
             if (ab >= bc && ab >= ca)
             {
                 Vec2 m = Vec2.Lerp(a, b, 0.5f);
-                EmitSubdividedTriangle(a, m, c, maxEdge, hintY, layer, surface, mesh, depth + 1);
-                EmitSubdividedTriangle(m, b, c, maxEdge, hintY, layer, surface, mesh, depth + 1);
+                EmitSubdividedTriangle(a, m, c, maxEdge, weld, depth + 1);
+                EmitSubdividedTriangle(m, b, c, maxEdge, weld, depth + 1);
             }
             else if (bc >= ab && bc >= ca)
             {
                 Vec2 m = Vec2.Lerp(b, c, 0.5f);
-                EmitSubdividedTriangle(a, b, m, maxEdge, hintY, layer, surface, mesh, depth + 1);
-                EmitSubdividedTriangle(a, m, c, maxEdge, hintY, layer, surface, mesh, depth + 1);
+                EmitSubdividedTriangle(a, b, m, maxEdge, weld, depth + 1);
+                EmitSubdividedTriangle(a, m, c, maxEdge, weld, depth + 1);
             }
             else
             {
                 Vec2 m = Vec2.Lerp(c, a, 0.5f);
-                EmitSubdividedTriangle(a, b, m, maxEdge, hintY, layer, surface, mesh, depth + 1);
-                EmitSubdividedTriangle(m, b, c, maxEdge, hintY, layer, surface, mesh, depth + 1);
+                EmitSubdividedTriangle(a, b, m, maxEdge, weld, depth + 1);
+                EmitSubdividedTriangle(m, b, c, maxEdge, weld, depth + 1);
             }
         }
 
@@ -170,6 +289,8 @@ namespace JunctionMarkings.Geo
             var clipped = new List<Vec2>(8);
             var scratch = new List<Vec2>(8);
 
+            var weld = new VertexWelder(mesh, surface, hintY, layer);
+
             // Guard against excessive stripe counts on huge areas
             int maxStripes = 400;
             int emitted = 0;
@@ -184,7 +305,7 @@ namespace JunctionMarkings.Geo
                 if (PlanarTopology.SignedArea(band) < 0f)
                     band.Reverse();
 
-                ClipConvexAgainstTriangles(band, areaTris, hintY, layer, surface, mesh, clipped, scratch);
+                ClipConvexAgainstTriangles(band, areaTris, weld, clipped, scratch);
             }
         }
 
@@ -243,6 +364,7 @@ namespace JunctionMarkings.Geo
             float startA = (aStart - pitch) + (((phase % pitch) + pitch) % pitch);
             float endA = aEnd + pitch;
             int guard = 0;
+            var weld = new VertexWelder(mesh, surface, hintY, layer);
 
             for (float a = startA; a <= endA && guard++ < 400; a += pitch)
             {
@@ -252,13 +374,13 @@ namespace JunctionMarkings.Geo
                 BuildArmQuad(apex, dirL, perpL, armReach, halfW, arm);
                 ClipHalfPlane(arm, scratch, apex - axis * 50f, apex + axis * 50f);
                 if (arm.Count >= 3)
-                    ClipConvexAgainstTriangles(arm, areaTris, hintY, layer, surface, mesh, clipped, scratch);
+                    ClipConvexAgainstTriangles(arm, areaTris, weld, clipped, scratch);
 
                 // Right V arm
                 BuildArmQuad(apex, dirR, perpR, armReach, halfW, arm);
                 ClipHalfPlane(arm, scratch, apex + axis * 50f, apex - axis * 50f);
                 if (arm.Count >= 3)
-                    ClipConvexAgainstTriangles(arm, areaTris, hintY, layer, surface, mesh, clipped, scratch);
+                    ClipConvexAgainstTriangles(arm, areaTris, weld, clipped, scratch);
             }
         }
 
@@ -353,32 +475,25 @@ namespace JunctionMarkings.Geo
                 }
             }
 
+            var weld = new VertexWelder(mesh, surface, hintY, layer);
             for (int i = 0; i < n; i++)
             {
                 int j = (i + 1) % n;
                 Vec2 outA = ccwPoly[i], outB = ccwPoly[j];
                 Vec2 inA = inner[i], inB = inner[j];
                 float edgeLen = Math.Max(Vec2.Distance(outA, outB), Vec2.Distance(inA, inB));
-                int steps = Math.Max(1, Math.Min(64, (int)Math.Ceiling(edgeLen / 1.0f)));
+                int steps = Math.Max(1, Math.Min(1024, (int)Math.Ceiling(edgeLen / 1.0f)));
 
-                Vec3 prevO = surface != null ? surface.ProjectXZ(outA, hintY, layer) : new Vec3(outA, hintY + Lift(layer));
-                Vec3 prevI = surface != null ? surface.ProjectXZ(inA, hintY, layer) : new Vec3(inA, hintY + Lift(layer));
+                Vec2 prevO = outA, prevI = inA;
                 for (int s = 1; s <= steps; s++)
                 {
                     float t = s / (float)steps;
                     Vec2 oPt = Vec2.Lerp(outA, outB, t);
                     Vec2 iPt = Vec2.Lerp(inA, inB, t);
-                    Vec3 curO = surface != null ? surface.ProjectXZ(oPt, hintY, layer) : new Vec3(oPt, hintY + Lift(layer));
-                    Vec3 curI = surface != null ? surface.ProjectXZ(iPt, hintY, layer) : new Vec3(iPt, hintY + Lift(layer));
-
-                    int v0 = mesh.AddVertex(prevO, Vec3.Up);
-                    int v1 = mesh.AddVertex(curO, Vec3.Up);
-                    int v2 = mesh.AddVertex(curI, Vec3.Up);
-                    int v3 = mesh.AddVertex(prevI, Vec3.Up);
-                    mesh.AddQuadFacing(v0, v1, v2, v3, Vec3.Up);
-
-                    prevO = curO;
-                    prevI = curI;
+                    weld.Triangle(prevO, oPt, iPt);
+                    weld.Triangle(prevO, iPt, prevI);
+                    prevO = oPt;
+                    prevI = iPt;
                 }
             }
         }
@@ -386,10 +501,7 @@ namespace JunctionMarkings.Geo
         private static void ClipConvexAgainstTriangles(
             List<Vec2> convexCCW,
             List<Vec2> areaTrisCCW,
-            float hintY,
-            int layer,
-            SurfaceField surface,
-            MeshData mesh,
+            VertexWelder weld,
             List<Vec2> piece,
             List<Vec2> scratch)
         {
@@ -415,7 +527,7 @@ namespace JunctionMarkings.Geo
                 if (PlanarTopology.SignedArea(piece) < 1e-5f) continue;
 
                 for (int k = 1; k + 1 < piece.Count; k++)
-                    EmitSubdividedTriangle(piece[0], piece[k], piece[k + 1], 1.0f, hintY, layer, surface, mesh, 0);
+                    EmitSubdividedTriangle(piece[0], piece[k], piece[k + 1], 1.0f, weld, 0);
             }
         }
 

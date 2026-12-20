@@ -46,9 +46,110 @@ namespace JunctionMarkings.Tests
             TestStyleTemplateStore();
             TestVanillaRoundaboutRingAnchorsAndRouting();
             TestDiagonalExitArrows();
+            TestMeshBudgetAndDashPhase();
+            TestChevronArrowWidth();
+            TestRaisedCurbIsSolid();
+            TestDeletedCurvesLeaveNoPoints();
+            TestSeamCut();
+            TestYieldBars();
+            TestEndCutsKeepOthers();
+            TestRoadChange();
+            TestMergedFiller();
 
             Console.WriteLine($"=== Summary: {s_Passed} passed, {s_Failed} failed ===");
             return s_Failed == 0 ? 0 : 1;
+        }
+
+        private static void TestMergedFiller()
+        {
+            // Three 10 m squares in a row, split by two lines, plus one far away
+            var ws = new JunctionWorkspace { Center = Vec3.Zero };
+            int n = 0;
+            MarkingCurve Line(float x0, float z0, float x1, float z1)
+            {
+                var c = new MarkingCurve { Id = "l" + n++, IsBoundary = true, Geometry = CubicBezier.Straight(new Vec3(x0, 0f, z0), new Vec3(x1, 0f, z1)) };
+                ws.Curves.Add(c);
+                return c;
+            }
+            Line(0f, 0f, 30f, 0f); Line(0f, 10f, 30f, 10f); Line(0f, 0f, 0f, 10f); Line(30f, 0f, 30f, 10f);
+            MarkingCurve split = Line(10f, 0f, 10f, 10f);
+            Line(20f, 0f, 20f, 10f);
+            Line(50f, 0f, 60f, 0f); Line(60f, 0f, 60f, 10f); Line(60f, 10f, 50f, 10f); Line(50f, 10f, 50f, 0f);
+            List<EnclosedFace> faces = PlanarTopology.ExtractEnclosedFaces(ws.Curves);
+            EnclosedFace At(float x) => PlanarTopology.PickFaceAt(faces, new Vec2(x, 5f));
+            Check(faces.Count == 4, $"Split strip gives 4 regions (got {faces.Count})");
+
+            var filler = new AreaFiller { Id = "f", SeedPoint = new Vec2(5f, 5f) };
+            EnclosedFace two = PlanarTopology.PickFillerFace(filler, faces, At(15f));
+            Check(two != null && Math.Abs(two.Area - 200f) < 0.5f && !two.Arcs.Exists(a => a.CurveId == split.Id), "Two neighbours merge into one outline without the line between them");
+            Check(PlanarTopology.PickFillerFace(filler, faces, At(25f)) == null && PlanarTopology.PickFillerFace(filler, faces, At(55f)) == null, "Regions that do not share an edge are not merged");
+
+            filler.ExtraSeeds.Add(new Vec2(15f, 5f));
+            EnclosedFace three = PlanarTopology.PickFillerFace(filler, faces, At(25f));
+            Check(three != null && Math.Abs(three.Area - 300f) < 0.5f, "A third region can join a merged filler");
+            filler.BoundaryArcs.AddRange(two.Arcs);
+            filler.FallbackPolygon.AddRange(two.Polygon);
+            Check(PlanarTopology.CoversFace(filler, At(5f)) && PlanarTopology.CoversFace(filler, At(15f)) && !PlanarTopology.CoversFace(filler, At(25f)), "A merged filler owns both of its regions");
+
+            ws.Fillers.Add(filler);
+            SavedJunctionDto dto = JunctionStoreCodec.Export(ws);
+            var loaded = new JunctionWorkspace { Center = Vec3.Zero };
+            loaded.Curves.AddRange(ws.Curves);
+            JunctionStoreCodec.ApplyToWorkspace(dto, loaded);
+            float Area(JunctionWorkspace w, List<EnclosedFace> live) => Math.Abs(PlanarTopology.SignedArea(PlanarTopology.ResolveFillerPolygon(w.Fillers[0], w, live)));
+            Check(loaded.Fillers[0].ExtraSeeds.Count == 1 && Math.Abs(Area(loaded, faces) - 200f) < 0.5f, "A merged filler survives save and load");
+            Check(Math.Abs(Area(ws, null) - 200f) < 0.5f, "A merged filler can be rebuilt from its stored outline");
+
+            ws.Curves.Remove(split);
+            Check(Math.Abs(Area(ws, PlanarTopology.ExtractEnclosedFaces(ws.Curves)) - 200f) < 0.5f, "Deleting the line in between keeps the merged area");
+
+            // A ring of four regions around a fifth would need an outline with a hole
+            var ring = new JunctionWorkspace();
+            void Add(float x0, float z0, float x1, float z1) => ring.Curves.Add(new MarkingCurve { Id = "r" + ring.Curves.Count, IsBoundary = true, Geometry = CubicBezier.Straight(new Vec3(x0, 0f, z0), new Vec3(x1, 0f, z1)) });
+            Add(0f, 0f, 30f, 0f); Add(30f, 0f, 30f, 30f); Add(30f, 30f, 0f, 30f); Add(0f, 30f, 0f, 0f);
+            Add(10f, 10f, 20f, 10f); Add(20f, 10f, 20f, 20f); Add(20f, 20f, 10f, 20f); Add(10f, 20f, 10f, 10f);
+            Add(0f, 0f, 10f, 10f); Add(30f, 0f, 20f, 10f); Add(30f, 30f, 20f, 20f); Add(0f, 30f, 10f, 20f);
+            List<EnclosedFace> rf = PlanarTopology.ExtractEnclosedFaces(ring.Curves);
+            var around = rf.FindAll(f => f.Area > 150f);
+            Check(around.Count == 4 && PlanarTopology.MergeFaces(around) == null && Math.Abs(PlanarTopology.MergeFaces(rf).Area - 900f) < 1f, "A ring with a hole is refused; with the middle it merges");
+        }
+
+        private static void TestRoadChange()
+        {
+            (JunctionWorkspace Ws, SurfaceField Surface) Road(float startY, float endY, float shiftX = 0f, int lanes = 3, bool swapped = false)
+            {
+                var ws = new JunctionWorkspace { Center = new Vec3(shiftX, (startY + endY) * 0.5f, 20f) };
+                for (int i = 0; i < lanes; i++)
+                {
+                    int slot = swapped ? lanes - 1 - i : i;
+                    var p = new Vec3(shiftX - 5f + slot * 5f, startY, 0f);
+                    ws.Anchors.Add(new JunctionAnchor { Id = "a0_d_" + i, Kind = AnchorKind.LaneDivider, Position = p, DefaultPosition = p, InwardDir = new Vec2(0f, 1f) });
+                }
+                ws.Curves.Add(new MarkingCurve { Id = "b_1", IsBoundary = true, Geometry = CubicBezier.Straight(new Vec3(shiftX - 6f, startY, 0f), new Vec3(shiftX - 6f, endY, 40f)) });
+                var s = new SurfaceField(ws.Center.Y);
+                s.AddBezierStrip(CubicBezier.Straight(new Vec3(shiftX - 8f, startY, 0f), new Vec3(shiftX - 8f, endY, 40f)), CubicBezier.Straight(new Vec3(shiftX + 8f, startY, 0f), new Vec3(shiftX + 8f, endY, 40f)));
+                s.BuildIndex();
+                return (ws, s);
+            }
+
+            var old = Road(0f, 0f);
+            var same = Road(0f, 0f);
+            var raised = Road(12f, 16f);
+            Check(RoadChange.IsSameRoad(old.Ws, old.Surface, same.Ws, same.Surface), "Reading an untouched road again reports no change");
+            Check(!RoadChange.IsSameRoad(old.Ws, old.Surface, raised.Ws, raised.Surface) && RoadChange.IsSameLayout(old.Ws, raised.Ws), "A raised road is a change with the same layout");
+            Check(RoadChange.IsSameLayout(old.Ws, Road(0f, 0f, 30f).Ws), "A junction moved sideways as a whole keeps its layout");
+            Check(!RoadChange.IsSameLayout(old.Ws, Road(0f, 0f, 0f, 4).Ws) && !RoadChange.IsSameLayout(old.Ws, Road(0f, 0f, 0f, 3, true).Ws), "Added lanes or swapped anchor numbers are a different layout");
+
+            old.Ws.Anchors.Add(new JunctionAnchor { Id = "free_1", Kind = AnchorKind.FreePoint, Position = new Vec3(1f, 0f, 20f) });
+            old.Ws.Curves.Add(new MarkingCurve { Id = "c_1", UseFixedGeometry = true, Geometry = CubicBezier.Straight(new Vec3(0f, 0f, 0f), new Vec3(0f, 0f, 40f)) });
+            old.Ws.Symbols.Add(new MarkingSymbol { Id = "s_1", Position = new Vec3(2f, 0f, 10f) });
+            SavedJunctionDto dto = JunctionStoreCodec.Export(old.Ws);
+            RoadChange.CarryHeights(dto, old.Surface, raised.Surface, raised.Ws.Center.Y - old.Ws.Center.Y);
+            JunctionStoreCodec.ApplyToWorkspace(dto, raised.Ws);
+            CubicBezier g = raised.Ws.FindCurve("c_1").Geometry;
+            Check(Math.Abs(g.A.Y - 12f) < 0.01f && Math.Abs(g.Evaluate(0.5f).Y - 14f) < 0.01f && Math.Abs(g.D.Y - 16f) < 0.01f, "Fixed curves follow a road raised by more than 8 m");
+            Check(Math.Abs(raised.Ws.FindAnchor("free_1").Position.Y - 14f) < 0.01f && Math.Abs(raised.Ws.Symbols[0].Position.Y - 13f) < 0.01f, "Free points and symbols follow the raised road");
+            Check(raised.Ws.FindAnchor("a0_d_1").Position.Y == 12f, "Road anchors take the height of the new road");
         }
 
         private static void TestBezierAndIntersections()
@@ -1462,6 +1563,221 @@ namespace JunctionMarkings.Tests
             Check(arcPlaced.Count == 3 && Math.Abs(d01 - d12) < 0.15f &&
                   Math.Abs(yawDeg0 - 15f) < 2f && Math.Abs(yawDeg1 - 45f) < 2f && Math.Abs(yawDeg2 - 75f) < 2f,
                 $"Curved 90° ramp split x3 has equal spacing (d01={d01:0.0}m, d12={d12:0.0}m) & follows tangent ({yawDeg0:0}°/{yawDeg1:0}°/{yawDeg2:0}°)");
+        }
+
+        private static void TestDeletedCurvesLeaveNoPoints()
+        {
+            var ws = new JunctionWorkspace();
+            void Point(string id, AnchorKind kind) => ws.Anchors.Add(new JunctionAnchor { Id = id, Kind = kind, ArmIndex = -1 });
+            Point("a0_1_0", AnchorKind.RoadEdge);
+            Point("fp_1", AnchorKind.FreePoint);
+            Point("fp_2", AnchorKind.FreePoint);
+            Point("fp_old", AnchorKind.FreePoint);
+            ws.Curves.Add(new MarkingCurve { Id = "c_1", StartAnchorId = "a0_1_0", EndAnchorId = "fp_1" });
+            ws.Curves.Add(new MarkingCurve { Id = "c_2", StartAnchorId = "fp_1", EndAnchorId = "fp_2" });
+            ws.Curves.Add(new MarkingCurve { Id = "bnd_1", IsBoundary = true });
+
+            int first = ws.RemoveCurves(c => c.Id == "c_2");
+            Check(first == 1 && ws.FindAnchor("fp_2") == null && ws.FindAnchor("fp_1") != null && ws.FindAnchor("fp_old") != null,
+                "Deleting a line removes only the points no other line uses");
+            ws.RemoveCurves(c => true);
+            Check(ws.FindAnchor("fp_1") == null && ws.FindAnchor("a0_1_0") != null && ws.FindCurve("bnd_1") != null,
+                "Deleting lines keeps road anchors and boundaries");
+            Check(ws.CountUnusedPoints() == 1 && ws.RemoveUnusedPoints() == 1 && ws.Anchors.Count == 1,
+                "Reset clears points left behind by older versions");
+        }
+
+        private static void TestEndCutsKeepOthers()
+        {
+            string Show(System.Collections.Generic.List<Vec2> l) => string.Join(" ", l.ConvertAll(v => $"{v.X:0.00}-{v.Z:0.00}"));
+            var spans = new System.Collections.Generic.List<Vec2>();
+            Check(SeamCut.AddEndCuts(spans, 0f, 0.9f) && Show(spans) == "0.90-1.00", "End cut goes back on a line that lost it");
+            Check(!SeamCut.AddEndCuts(spans, 0f, 0.9f) && spans.Count == 1, "A cut that is still there is left alone");
+            spans = new System.Collections.Generic.List<Vec2> { new Vec2(0.3f, 0.5f) };
+            Check(SeamCut.AddEndCuts(spans, 0.1f, 0.9f) && Show(spans) == "0.00-0.10 0.30-0.50 0.90-1.00", "Another mod's cut in the middle is kept");
+            spans = new System.Collections.Generic.List<Vec2> { new Vec2(0.8f, 0.95f) };
+            Check(SeamCut.AddEndCuts(spans, 0f, 0.9f) && Show(spans) == "0.80-1.00", "Overlapping cuts are joined");
+            spans.Clear();
+            Check(SeamCut.AddEndCuts(spans, 1f, 1f) && Show(spans) == "0.00-1.00", "A piece entirely past the seam is cut whole");
+        }
+
+        private static void TestYieldBars()
+        {
+            // Stop-yield / slow-yield must paint exactly what the double solid / double dashed rules paint at the same sizes
+            var seam = CubicBezier.Straight(new Vec3(0f, 0f, 0f), new Vec3(7f, 0f, 0f));
+            float Area(LineStyleKind k, out float halfSpan)
+            {
+                var set = new JunctionMeshSet();
+                LineMeshGenerator.EmitRule(seam, 0f, 1f, new LineStyle { Kind = k, Width = 0.20f, DoubleGap = 0.20f, DashLength = 0.60f, GapLength = 0.30f }, null, set);
+                halfSpan = 0f;
+                MeshData mesh = set.GetOrCreate(MarkingColor.White);
+                foreach (Vec3 v in mesh.Positions) halfSpan = Math.Max(halfSpan, Math.Abs(v.Z));
+                float area = 0f;
+                for (int i = 0; i + 2 < mesh.Indices.Count; i += 3)
+                {
+                    Vec3 a = mesh.Positions[mesh.Indices[i]], b = mesh.Positions[mesh.Indices[i + 1]], c = mesh.Positions[mesh.Indices[i + 2]];
+                    area += Math.Abs((b.X - a.X) * (c.Z - a.Z) - (b.Z - a.Z) * (c.X - a.X)) * 0.5f;
+                }
+                return area;
+            }
+            float solid = Area(LineStyleKind.StopYield, out float s0);
+            float dashed = Area(LineStyleKind.SlowYield, out float s1);
+            Check(Math.Abs(solid - 2.8f) < 0.05f && Math.Abs(solid - Area(LineStyleKind.DoubleSolid, out _)) < 0.001f && Math.Abs(s0 - 0.30f) < 0.01f, "Stop-yield paints two solid bars");
+            Check(Math.Abs(dashed - 1.92f) < 0.05f && Math.Abs(dashed - Area(LineStyleKind.DoubleDashed, out _)) < 0.001f && Math.Abs(s1 - 0.30f) < 0.01f, "Slow-yield paints two dashed bars");
+            Check((int)LineStyleKind.ShutoShoulderHatch == 19 && (int)LineStyleKind.StopYield == 20 && (int)LineStyleKind.SlowYield == 21, "New line kinds are appended, saved numbers unchanged");
+        }
+
+        private static void TestSeamCut()
+        {
+            // Road runs along +Z into a junction, seam slants from (-6, 0) to (6, 8): z = 4 + x * 2/3
+            Vec2 a = new Vec2(-6, 0), b = new Vec2(6, 8), into = new Vec2(0, 1);
+            CubicBezier Line(float x, float z0, float z1) => CubicBezier.Straight(new Vec3(x, 0, z0), new Vec3(x, 0, z1));
+
+            bool cut = SeamCut.TryCompute(Line(-3, -50, 5), a, b, into, out bool atStart, out float t);
+            float z = Line(-3, -50, 5).EvaluateXZ(t).Z;
+            Check(cut && !atStart && Math.Abs(z - 2f) < 0.01f, $"Lane line past a slanted seam is cut on the seam (z={z:0.000}, expected 2)");
+            cut = SeamCut.TryCompute(Line(-3, 5, -50), a, b, into, out atStart, out t);
+            z = Line(-3, 5, -50).EvaluateXZ(t).Z;
+            Check(cut && atStart && Math.Abs(z - 2f) < 0.01f, "Same cut when the line runs the other way");
+            Check(!SeamCut.TryCompute(Line(3, -50, 5), a, b, into, out _, out _), "A line that stops short of the seam is left alone");
+            Check(SeamCut.TryCompute(Line(-3, 2.5f, 5), a, b, into, out atStart, out t) && t == (atStart ? 1f : 0f), "A piece entirely past the seam is hidden");
+            var stopLine = CubicBezier.Straight(new Vec3(-6, 0, 4), new Vec3(6, 0, 4));
+            Check(!SeamCut.TryCompute(stopLine, a, b, into, out _, out _), "Stop lines across the road are not cut");
+            var loop = new CubicBezier(new Vec3(-3, 0, 1), new Vec3(-3, 0, -80), new Vec3(60, 0, -80), new Vec3(60, 0, 90));
+            Check(!SeamCut.TryCompute(loop, a, b, into, out _, out _), "A road that bends back across the seam line far away is not cut");
+        }
+
+        private static void TestRaisedCurbIsSolid()
+        {
+            // Back faces are culled, so a wall facing inward shows as a hollow curb. Check straight, left-hand and right-hand curves.
+            var curves = new[]
+            {
+                CubicBezier.Straight(new Vec3(0, 0, 0), new Vec3(3, 0, 20)),
+                new CubicBezier(new Vec3(0, 0, 0), new Vec3(0, 0, 8), new Vec3(6, 0, 12), new Vec3(12, 0, 12)),
+                new CubicBezier(new Vec3(0, 0, 0), new Vec3(0, 0, 8), new Vec3(-6, 0, 12), new Vec3(-12, 0, 12))
+            };
+            int walls = 0, inwardFaces = 0, inwardNormals = 0;
+            foreach (CubicBezier curve in curves)
+            {
+                var set = new JunctionMeshSet();
+                LineMeshGenerator.EmitRule(curve, 0f, 1f, new LineStyle { Kind = LineStyleKind.RaisedCurb3D, Color = MarkingColor.White }, null, set);
+                MeshData mesh = set.ByColor[MarkingColor.Concrete];
+                for (int i = 0; i < mesh.Indices.Count; i += 3)
+                {
+                    int ia = mesh.Indices[i];
+                    Vec3 a = mesh.Positions[ia], b = mesh.Positions[mesh.Indices[i + 1]], c = mesh.Positions[mesh.Indices[i + 2]];
+                    Vec3 face = Vec3.Cross(b - a, c - a).Normalized();
+                    if (Math.Abs(face.Y) > 0.5f) continue;
+                    Vec2 mid = (a.XZ + b.XZ + c.XZ) * (1f / 3f);
+                    float t = curve.ClosestT(mid, 64);
+                    Vec2 outward = mid - curve.EvaluateXZ(t);
+                    if (outward.Length < 0.05f) continue; // end caps
+                    walls++;
+                    if (Vec2.Dot(face.XZ, outward) <= 0f) inwardFaces++;
+                    if (Vec2.Dot(mesh.Normals[ia].XZ, outward) <= 0f) inwardNormals++;
+                }
+            }
+            foreach (float height in new[] { 0.12f, 0.25f, 0.60f })
+            {
+                var set = new JunctionMeshSet();
+                LineMeshGenerator.EmitRule(curves[1], 0f, 1f, new LineStyle { Kind = LineStyleKind.RaisedCurb3D, Color = MarkingColor.White, Width = 0.65f, CurbHeight = height }, null, set);
+                set.ByColor[MarkingColor.Concrete].ComputeBounds(out Vec3 min, out Vec3 max);
+                Check(Math.Abs(max.Y - height) < 0.001f && min.Y < 0f, $"3D curb height follows the slider ({height:0.00} m, got {max.Y:0.000})");
+            }
+            Check(walls > 40 && inwardFaces == 0 && inwardNormals == 0,
+                $"3D curb side walls face outward (walls={walls}, inward faces={inwardFaces}, inward normals={inwardNormals})");
+        }
+
+        private static void TestChevronArrowWidth()
+        {
+            // Widest white point near the lane centre, i.e. the wing span; the borders sit outside the arrows
+            float Span(LineStyle st)
+            {
+                var o = new JunctionMeshSet();
+                LineMeshGenerator.EmitRule(CubicBezier.Straight(new Vec3(0, 0, 0), new Vec3(0, 0, 12)), 0f, 1f, st, null, o, 0f);
+                float inner = st.CrosswalkLength * 0.5f - st.Width;
+                float w = 0f;
+                foreach (Vec3 p in o.ByColor[MarkingColor.White].Positions)
+                    if (Math.Abs(p.X) < inner - 0.001f) w = Math.Max(w, Math.Abs(p.X) * 2f);
+                return w;
+            }
+            LineStyle Lane(float arrow) => new LineStyle { Kind = LineStyleKind.ShutoChevronLane, Color = MarkingColor.ShutoTerracotta, CrosswalkLength = 3.2f, Width = 0.22f, GapLength = 4.2f, ArrowWidth = arrow };
+
+            Check(Math.Abs(Span(Lane(0f)) - 2.76f * 0.72f) < 0.01f, $"Auto chevron width is unchanged ({Span(Lane(0f)):0.00} m)");
+            Check(Math.Abs(Span(Lane(1.2f)) - 1.2f) < 0.01f, $"Chevron follows the chosen width ({Span(Lane(1.2f)):0.00} m)");
+            var wide = new JunctionMeshSet();
+            LineMeshGenerator.EmitRule(CubicBezier.Straight(new Vec3(0, 0, 0), new Vec3(0, 0, 12)), 0f, 1f, Lane(9f), null, wide, 0f);
+            Check(wide.ByColor[MarkingColor.White].Positions.TrueForAll(p => Math.Abs(p.X) < 1.61f), "Oversized chevrons stay inside the lane");
+
+            // Old saves have no ArrowWidth; undo, copy and templates all go through Clone
+            var old = System.Text.Json.JsonSerializer.Deserialize<LineStyle>("{\"Kind\":14,\"Width\":0.22}", new System.Text.Json.JsonSerializerOptions { IncludeFields = true });
+            Check(old.ArrowWidth == 0f && Lane(1.2f).Clone().ArrowWidth == 1.2f, "Old saves load with auto width; copies keep a chosen width");
+        }
+
+        private static void TestMeshBudgetAndDashPhase()
+        {
+            // Tapered dashed blocks use the same phase direction as constant-width ones (a stroke mixing both must not jump at the seam)
+            List<float> DashEdges(float endWidth, float phase)
+            {
+                var o = new JunctionMeshSet();
+                var st = new LineStyle { Kind = LineStyleKind.ShutoBlockLane, Width = 0.42f, DashLength = 0.9f, GapLength = 1.05f, CrosswalkLength = 3.2f, EndLaneWidth = endWidth };
+                LineMeshGenerator.EmitRule(CubicBezier.Straight(new Vec3(0, 0, 0), new Vec3(0, 0, 8)), 0f, 1f, st, null, o, phase);
+                var zs = new List<float>();
+                foreach (Vec3 p in o.ByColor[MarkingColor.White].Positions)
+                    if (p.X > 0f && !zs.Exists(z => Math.Abs(z - p.Z) < 0.02f)) zs.Add(p.Z);
+                zs.Sort();
+                return zs;
+            }
+            foreach (float phase in new[] { 0f, 0.5f, 1.2f })
+            {
+                List<float> flat = DashEdges(0f, phase), taper = DashEdges(3.6f, phase);
+                // Constant-width dashes may carry extra points inside a dash; every tapered dash end must exist there too
+                bool same = taper.Count > 4 && taper.TrueForAll(z => flat.Exists(f => Math.Abs(f - z) < 0.04f));
+                Check(same, $"Tapered dashes line up with constant-width dashes at phase {phase:0.0}");
+            }
+
+            // Sharp gore with a long straight side, sampled every 0.5 m like a real enclosed face
+            var gore = new List<Vec2>();
+            for (int i = 0; i < 120; i++) gore.Add(new Vec2(0f, 60f - i * 0.5f));
+            var arc = new CubicBezier(new Vec3(0f, 0f, 0f), new Vec3(1f, 0f, 20f), new Vec3(14f, 0f, 30f), new Vec3(0f, 0f, 60f));
+            for (int i = 0; i < 120; i++) gore.Add(arc.EvaluateXZ(i / 120f));
+            if (PlanarTopology.SignedArea(gore) < 0f) gore.Reverse();
+
+            List<Vec2> thin = FillerMeshGenerator.SimplifyClosed(FillerMeshGenerator.CleanCCW(gore), FillerMeshGenerator.BoundaryTolerance);
+            float a0 = PlanarTopology.SignedArea(gore), a1 = PlanarTopology.SignedArea(thin);
+            Check(thin.Count < 60 && Math.Abs(a1 - a0) < a0 * 0.005f, $"SimplifyClosed thins {gore.Count} -> {thin.Count} points, area {a0:0.0} -> {a1:0.0} m^2");
+
+            var goreSet = new JunctionMeshSet();
+            FillerMeshGenerator.EmitFiller(
+                new AreaFiller { Kind = FillerKind.Hatch, Color = MarkingColor.Yellow, StripeWidth = 0.45f, StripeSpacing = 1.2f, AngleDeg = 45f, DrawBorder = true, BorderColor = MarkingColor.White, BorderWidth = 0.2f },
+                gore, 0f, null, goreSet);
+            MeshData border = goreSet.ByColor[MarkingColor.White];
+            bool Covered(Vec2 p)
+            {
+                for (int i = 0; i + 2 < border.Indices.Count; i += 3)
+                {
+                    Vec2 a = border.Positions[border.Indices[i]].XZ, b = border.Positions[border.Indices[i + 1]].XZ, c = border.Positions[border.Indices[i + 2]].XZ;
+                    float s0 = Vec2.Cross(b - a, p - a), s1 = Vec2.Cross(c - b, p - b), s2 = Vec2.Cross(a - c, p - c);
+                    if ((s0 >= 0f && s1 >= 0f && s2 >= 0f) || (s0 <= 0f && s1 <= 0f && s2 <= 0f)) return true;
+                }
+                return false;
+            }
+            bool full = true;
+            for (float z = 5f; z <= 55f; z += 0.5f)
+                full &= Covered(new Vec2(0.02f, z)) && Covered(new Vec2(0.18f, z));
+            Check(full, "Border keeps its full width along the long straight side of a sharp gore");
+            Check(goreSet.TotalVertices < a0 * 40f, $"Hatched gore stays within the vertex budget ({goreSet.TotalVertices} verts for {a0:0} m^2)");
+
+            // A diagonal 2 km corridor exceeds the old 64x64 grid; heights must still follow its slope
+            var road = new SurfaceField(0f);
+            road.AddBezierStrip(CubicBezier.Straight(new Vec3(0f, 0f, 0f), new Vec3(1400f, 70f, 1400f)), CubicBezier.Straight(new Vec3(7f, 0f, -7f), new Vec3(1407f, 70f, 1393f)), 400);
+            float worst = 0f;
+            for (int i = 1; i < 200; i++)
+            {
+                float u = i / 200f;
+                worst = Math.Max(worst, Math.Abs(road.SampleY(1400f * u + 3.5f, 1400f * u - 3.5f, 70f * u) - 70f * u));
+            }
+            Check(worst < 0.01f, $"SurfaceField follows a 2 km sloped corridor (worst error {worst * 1000f:0.0} mm)");
         }
     }
 }

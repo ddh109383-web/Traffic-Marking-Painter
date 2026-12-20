@@ -21,21 +21,23 @@ A standalone, **100% cosmetic** road, junction, and roundabout marking studio fo
 ---
 
 **中文简介**：独立 *Cities: Skylines II* 纯外观路口、环岛与道路精细画线模组，支持日式与常规全套标线、CAD 剪切、弧边导流岛填充、原版风格箭头与路面文字。零 Harmony 补丁，不修改行车寻路与车道路权，外置 JSON 存档绝不污染原版存档，内置全部 12 种游戏语言。</LongDescription>
-  <Thumbnail Value="Assets/Cover/TrafficMarkingPainter_Cover.jpg" />
+  <Thumbnail Value="Assets/Cover/TrafficMarkingPainter_Cover_Square.jpg" />
+  <Screenshot Value="Assets/Cover/TrafficMarkingPainter_Showcase.jpg" />
   <Screenshot Value="Assets/Cover/TrafficMarkingPainter_InGame_1.jpg" />
+  <Screenshot Value="Assets/Cover/TrafficMarkingPainter_InGame_4.jpg" />
   <Screenshot Value="Assets/Cover/TrafficMarkingPainter_InGame_2.jpg" />
   <Screenshot Value="Assets/Cover/TrafficMarkingPainter_InGame_3.jpg" />
-  <Screenshot Value="Assets/Cover/TrafficMarkingPainter_InGame_4.jpg" />
-  <Screenshot Value="Assets/Cover/TrafficMarkingPainter_Showcase.jpg" />
   <Tag Value="Code Mod" />
   <ForumLink Value="https://forum.paradoxplaza.com/forum/threads/traffic-marking-painter-support-bug-reports-feedback.1955202/" />
-  <ModVersion Value="0.3.6" />
-  <GameVersion Value="1.*" />
-  <ChangeLog>- Critical Bugfix for Hybrid Selection Expansion (+Expand): Fixed a NullReferenceException crash in UpdatePickJunction when Shift-clicking to combine a road/viaduct segment with an adjacent junction (caused by ActiveEntry becoming null right after ExpandHybridForEntry re-keyed E_/N_ to H_, and list aliasing wiping Nodes/Edges on Clear).
-- Multi-Lane Roundabout Concentric Divider Anchors &amp; Entry Gore Triangles: Wide unmarked roundabout carriageways (&gt;= 4.6m between inner curb and outer border) now automatically subdivide into evenly spaced ~3.2m concentric lane-divider anchor rings, and 2-way arm mouths receive symmetric outer-ring flanking anchors (rb_g*) for drawing curved entry/exit gore islands.
-- Upgraded 1-Click Roundabout Auto-Skeleton: Clicking "Generate Marking Skeleton" on a vanilla roundabout now lays down a complete editable multi-lane roundabout base — solid inner island border, concentric dashed circulatory lane dividers, curved white-hatched triangular entry gore islands at every 2-way arm, crosswalks, and circulatory arrows.
-- 严重崩溃修复（+扩选联合合并路段与路口）：修复在「+ 扩选」模式下按住 Shift 合并高架/路段与相邻路口时触发的 NullReferenceException 报错（根因：合并后区域键值从 E_/N_ 切换为 H_ 导致 ActiveEntry 瞬时空引用，且原列表传参 Clear 时误清空自身）。
-- 多车道环岛中间分道锚点 &amp; 入口导流三角切点：环岛内圈路缘到外圈边线之间宽于 4.6m 的无标线行车道现自动按 ~3.2m/车道等分出 1–3 圈同心青色分道锚点，并在每个双向路口外圈自动补齐左右对称导流三角切点，方便直接画出多层同心虚线、径向停止线与路口斜纹导流岛。
-- 升级原版环岛「一键生成标线骨架」：在原版环岛点一键骨架现在会直接铺好全套可编辑底稿（中心花坛白实线内圈 + 环道多层同心白虚线 + 每个双向路口的弧边斜纹导流三角 + 斑马线与环岛箭头），生成后可任意删改、换色或补加径向停止线。</ChangeLog>
+  <ModVersion Value="0.4.0" />
+  <GameVersion Value="1.7.*" />
+  <ChangeLog>- Performance update. Markings look the same and existing saves are unchanged.
+- Markings are rebuilt about 30-40% faster (measured on a city with 132 marked areas). Large interchanges gain the most.
+- The panel no longer receives the details of every marking in the city after each edit, only what changed.
+- The settings page now says to select a junction or road first when there is no JSON to export.
+- 性能更新。标线外观不变，原有存档不受影响。
+- 重建标线的耗时减少约 30%–40%（用一座有 132 处标线的城市测得），大型立交最明显。
+- 每次修改后，面板不再接收全城标线的明细，只接收变动的部分。
+- 没选中路口或路段时，设置页会提示先选中，才能导出或导入 JSON。</ChangeLog>
   <ExternalLink Type="github" Url="https://github.com/ddh109383-web/Traffic-Marking-Painter" />
 </Publish>

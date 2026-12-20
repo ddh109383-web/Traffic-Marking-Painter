@@ -26,9 +26,9 @@ using PrefabMeshData = Game.Prefabs.MeshData;
 namespace JunctionMarkings
 {
     /// <summary>
-    /// Hides vanilla road markings (SecondaryNetLane via Overridden) and removes vanilla pavement arrow decals
-    /// (Secondary objects with LaneDirectionData/TrafficSignData + MeshFlags.Decal) inside configured junctions &amp; roundabouts.
-    /// Temporarily strips Overridden and triggers road rebuild before CS2 save serialization so saves stay 100% clean if uninstalled!
+    /// Hides vanilla road markings (SecondaryNetLane) and vanilla pavement arrow decals (Secondary objects with
+    /// LaneDirectionData/TrafficSignData + MeshFlags.Decal) inside configured junctions &amp; roundabouts, both via Overridden.
+    /// Nothing is deleted: the tag is stripped before CS2 save serialization and put back after, so saves stay clean if uninstalled.
     /// </summary>
     internal sealed partial class VanillaClearSystem : GameSystemBase
     {
@@ -41,13 +41,22 @@ namespace JunctionMarkings
         private EntityQuery m_ChangedDecals;
 
         private readonly HashSet<Entity> m_OurHiddenLanes = new HashSet<Entity>();
+        private readonly HashSet<Entity> m_OurHiddenArrows = new HashSet<Entity>();
+        // Roads of every area that hides arrows. Up to v0.3.6 arrows were deleted, so saves made back then need these roads
+        // rebuilt when the area shows its arrows again.
+        private readonly Dictionary<string, List<Entity>> m_ArrowAreaRoads = new Dictionary<string, List<Entity>>();
         private readonly Dictionary<Entity, bool> m_IsSecondaryMarkingPrefab = new Dictionary<Entity, bool>();
         private readonly Dictionary<Entity, bool> m_IsArrowDecalPrefab = new Dictionary<Entity, bool>();
+        // Ends of outside roads' lane lines that reach into a cleared junction: x = cut [0, x], y = cut [y, 1]
+        private readonly Dictionary<Entity, float2> m_OurCuts = new Dictionary<Entity, float2>();
+        private readonly HashSet<Entity> m_CutNodes = new HashSet<Entity>();
+        private readonly List<Vec2> m_Spans = new List<Vec2>();
+        private int m_LateCutLogs;
         private int m_SeenRevision = -1;
         private bool m_SavePaused;
 
         public int HiddenLaneCount => m_OurHiddenLanes.Count;
-        public int RemovedDecalCount { get; private set; }
+        public int HiddenArrowCount => m_OurHiddenArrows.Count;
 
         private struct BoxIter : INativeQuadTreeIterator<Entity, QuadTreeBoundsXZ>
         {
@@ -99,11 +108,15 @@ namespace JunctionMarkings
         {
             base.OnGamePreload(purpose, mode);
             m_OurHiddenLanes.Clear();
+            m_OurHiddenArrows.Clear();
+            m_ArrowAreaRoads.Clear();
+            m_OurCuts.Clear();
+            m_CutNodes.Clear();
+            m_LateCutLogs = 0;
             m_IsSecondaryMarkingPrefab.Clear();
             m_IsArrowDecalPrefab.Clear();
             m_SeenRevision = -1;
             m_SavePaused = false;
-            RemovedDecalCount = 0;
         }
 
         [Preserve]
@@ -126,12 +139,164 @@ namespace JunctionMarkings
                 if (!m_ChangedDecals.IsEmptyIgnoreFilter)
                     CheckNewDecals(render);
             }
+            if (m_CutNodes.Count > 0 && !m_ChangedLanes.IsEmptyIgnoreFilter)
+                RecutChangedLanes();
+        }
+
+        /// <summary>Cuts the ends that stick into cleared junctions and restores the rest. Does nothing while the set of junctions stays the same.</summary>
+        private void ReconcileCuts(HashSet<Entity> nodes)
+        {
+            if (m_CutNodes.SetEquals(nodes)) return;
+            m_CutNodes.Clear();
+            m_CutNodes.UnionWith(nodes);
+
+            var wanted = new Dictionary<Entity, float2>();
+            var edges = new HashSet<Entity>();
+            foreach (Entity node in nodes)
+                if (EntityManager.TryGetBuffer(node, true, out DynamicBuffer<ConnectedEdge> ce))
+                    for (int i = 0; i < ce.Length; i++) edges.Add(ce[i].m_Edge);
+            foreach (Entity edge in edges)
+            {
+                if (!EntityManager.TryGetBuffer(edge, true, out DynamicBuffer<SubLane> subs)) continue;
+                for (int i = 0; i < subs.Length; i++)
+                    if (IsSecondaryMarkingLane(subs[i].m_SubLane) && TryGetCut(edge, subs[i].m_SubLane, out float2 cut))
+                        wanted[subs[i].m_SubLane] = cut;
+            }
+            foreach (Entity lane in new List<Entity>(m_OurCuts.Keys))
+                if (!wanted.ContainsKey(lane)) SetCut(lane, null);
+            foreach (var kv in wanted) SetCut(kv.Key, kv.Value);
+            if (wanted.Count > 0)
+                Mod.Log.Info($"VanillaClear: cutting {wanted.Count} line end(s) that reach into {nodes.Count} cleared junction(s).");
+        }
+
+        private void RecutChangedLanes()
+        {
+            using (NativeArray<Entity> changed = m_ChangedLanes.ToEntityArray(Allocator.Temp))
+            {
+                for (int i = 0; i < changed.Length; i++)
+                {
+                    Entity lane = changed[i];
+                    if (!EntityManager.TryGetComponent(lane, out Owner owner) || !IsSecondaryMarkingLane(lane)) continue;
+                    SetCut(lane, TryGetCut(owner.m_Owner, lane, out float2 cut) ? cut : (float2?)null);
+                }
+            }
+        }
+
+        private bool TryGetCut(Entity edge, Entity lane, out float2 cut)
+        {
+            cut = new float2(0f, 1f);
+            if (!EntityManager.TryGetComponent(edge, out Edge ends) || !EntityManager.TryGetComponent(edge, out EdgeGeometry geo) ||
+                !EntityManager.TryGetComponent(lane, out Curve curve))
+                return false;
+            Bezier4x3 b = curve.m_Bezier;
+            var line = new CubicBezier(ToV3(b.a), ToV3(b.b), ToV3(b.c), ToV3(b.d));
+            if (m_CutNodes.Contains(ends.m_Start))
+                AddCut(line, geo.m_Start.m_Left.a, geo.m_Start.m_Right.a,
+                    -(MathUtils.StartTangent(geo.m_Start.m_Left) + MathUtils.StartTangent(geo.m_Start.m_Right)), ref cut);
+            if (m_CutNodes.Contains(ends.m_End))
+                AddCut(line, geo.m_End.m_Left.d, geo.m_End.m_Right.d,
+                    MathUtils.EndTangent(geo.m_End.m_Left) + MathUtils.EndTangent(geo.m_End.m_Right), ref cut);
+            return cut.x > 0f || cut.y < 1f;
+        }
+
+        private static Vec3 ToV3(float3 p) => new Vec3(p.x, p.y, p.z);
+
+        private static void AddCut(in CubicBezier line, float3 seamLeft, float3 seamRight, float3 towardNode, ref float2 cut)
+        {
+            if (!SeamCut.TryCompute(line, ToV3(seamLeft).XZ, ToV3(seamRight).XZ, ToV3(towardNode).XZ, out bool atStart, out float t)) return;
+            if (atStart) cut.x = math.max(cut.x, t);
+            else cut.y = math.min(cut.y, t);
+        }
+
+        private void SetCut(Entity lane, float2? cut)
+        {
+            bool ours = m_OurCuts.TryGetValue(lane, out float2 old);
+            if (!EntityManager.Exists(lane) || EntityManager.HasComponent<Deleted>(lane))
+            {
+                m_OurCuts.Remove(lane);
+                return;
+            }
+            bool present = EntityManager.HasBuffer<CutRange>(lane);
+            if (cut.HasValue)
+            {
+                if (ours && present && math.all(math.abs(old - cut.Value) < 1e-4f)) return;
+                m_OurCuts[lane] = cut.Value;
+                if (ours && present) EntityManager.GetBuffer<CutRange>(lane).Clear(); // drop our outdated cut
+                WriteCut(lane, cut.Value);
+            }
+            else
+            {
+                if (!ours) return; // someone else's cut
+                m_OurCuts.Remove(lane);
+                if (!present) return;
+                EntityManager.RemoveComponent<CutRange>(lane);
+            }
+            EntityManager.AddComponent<Updated>(lane);
+        }
+
+        /// <summary>Makes sure our cut is on the lane, keeping any cut another mod put there. False when nothing had to change.</summary>
+        private bool WriteCut(Entity lane, float2 cut)
+        {
+            m_Spans.Clear();
+            if (EntityManager.TryGetBuffer(lane, true, out DynamicBuffer<CutRange> now))
+                for (int i = 0; i < now.Length; i++)
+                    m_Spans.Add(new Vec2(now[i].m_CurveDelta.min, now[i].m_CurveDelta.max));
+            if (!SeamCut.AddEndCuts(m_Spans, cut.x, cut.y)) return false;
+
+            DynamicBuffer<CutRange> ranges = EntityManager.AddBuffer<CutRange>(lane);
+            ranges.Clear();
+            for (int i = 0; i < m_Spans.Count; i++)
+                ranges.Add(new CutRange { m_CurveDelta = new Bounds1(m_Spans[i].X, m_Spans[i].Z) });
+            return true;
+        }
+
+        /// <summary>
+        /// CDLC.TS looks at every updated lane line in Modification4B, after us, and removes cuts that are not its own. Put ours back at
+        /// the end of ModificationEnd: rendering reads the cuts after that, and no system that removes them runs in between.
+        /// </summary>
+        private void ReCutLate()
+        {
+            if (m_OurCuts.Count == 0) return;
+            List<Entity> lost = null, dead = null;
+            foreach (var kv in m_OurCuts)
+            {
+                if (!EntityManager.Exists(kv.Key) || EntityManager.HasComponent<Deleted>(kv.Key))
+                    (dead ?? (dead = new List<Entity>())).Add(kv.Key);
+                else if (!HasCut(kv.Key, kv.Value))
+                    (lost ?? (lost = new List<Entity>())).Add(kv.Key);
+            }
+            if (dead != null)
+                foreach (Entity lane in dead) m_OurCuts.Remove(lane);
+            if (lost == null) return;
+            foreach (Entity lane in lost)
+            {
+                WriteCut(lane, m_OurCuts[lane]);
+                if (!EntityManager.HasComponent<Updated>(lane)) EntityManager.AddComponent<Updated>(lane);
+            }
+            if (m_LateCutLogs++ < 5)
+                Mod.Log.Info($"VanillaClear: another mod removed {lost.Count} of {m_OurCuts.Count} line-end cut(s) this frame; put back.");
+        }
+
+        private bool HasCut(Entity lane, float2 cut)
+        {
+            if (!EntityManager.TryGetBuffer(lane, true, out DynamicBuffer<CutRange> now)) return false;
+            bool start = cut.x <= 0f, end = cut.y >= 1f;
+            for (int i = 0; i < now.Length; i++)
+            {
+                Bounds1 b = now[i].m_CurveDelta;
+                start |= b.min <= 1e-4f && b.max >= cut.x - 1e-4f;
+                end |= b.max >= 1f - 1e-4f && b.min <= cut.y + 1e-4f;
+            }
+            return start && end;
         }
 
         /// <summary>Called at end of ModificationEnd to re-apply Overridden if Anarchy/Move It stripped it on updated lanes.</summary>
         internal void ReHideLate()
         {
-            if (m_SavePaused || m_OurHiddenLanes.Count == 0) return;
+            if (m_SavePaused) return;
+            ReCutLate();
+            ReHideArrowsLate();
+            if (m_OurHiddenLanes.Count == 0) return;
             var toTag = new List<Entity>();
             var dead = new List<Entity>();
             foreach (Entity lane in m_OurHiddenLanes)
@@ -149,23 +314,60 @@ namespace JunctionMarkings
             }
         }
 
+        /// <summary>
+        /// Game.Objects.OverrideSystem drops Overridden from updated objects that collide with nothing and makes them visible in
+        /// the search tree again. It runs in Modification5, so undo both here, before culling sees the arrow this frame.
+        /// </summary>
+        private void ReHideArrowsLate()
+        {
+            if (m_OurHiddenArrows.Count == 0) return;
+            List<Entity> toTag = null, dead = null;
+            foreach (Entity arrow in m_OurHiddenArrows)
+            {
+                if (!EntityManager.Exists(arrow) || EntityManager.HasComponent<Deleted>(arrow))
+                    (dead ?? (dead = new List<Entity>())).Add(arrow);
+                else if (!EntityManager.HasComponent<Overridden>(arrow))
+                    (toTag ?? (toTag = new List<Entity>())).Add(arrow);
+            }
+            if (dead != null)
+                foreach (Entity d in dead) m_OurHiddenArrows.Remove(d);
+            if (toTag == null) return;
+
+            SetHidden(toTag, true);
+            NativeQuadTree<Entity, QuadTreeBoundsXZ> tree = m_ObjectSearch.GetStaticSearchTree(false, out JobHandle deps);
+            deps.Complete();
+            foreach (Entity arrow in toTag)
+            {
+                if (!tree.TryGet(arrow, out QuadTreeBoundsXZ bounds)) continue;
+                bounds.m_Mask &= ~(BoundsMask.AllLayers | BoundsMask.NotOverridden);
+                tree.Update(arrow, bounds);
+            }
+        }
+
+        /// <summary>Adds or removes Overridden where needed and marks the changed entities Updated so culling picks them up.</summary>
+        private void SetHidden(IEnumerable<Entity> entities, bool hidden)
+        {
+            var changed = new List<Entity>();
+            foreach (Entity e in entities)
+            {
+                if (EntityManager.Exists(e) && !EntityManager.HasComponent<Deleted>(e) && EntityManager.HasComponent<Overridden>(e) != hidden)
+                    changed.Add(e);
+            }
+            if (changed.Count == 0) return;
+            using (var arr = new NativeArray<Entity>(changed.ToArray(), Allocator.Temp))
+            {
+                if (hidden) EntityManager.AddComponent<Overridden>(arr);
+                else EntityManager.RemoveComponent<Overridden>(arr);
+                EntityManager.AddComponent<Updated>(arr);
+            }
+        }
+
         internal void RestoreAll()
         {
-            var lanes = new List<Entity>();
-            foreach (Entity lane in m_OurHiddenLanes)
-            {
-                if (EntityManager.Exists(lane) && EntityManager.HasComponent<Overridden>(lane))
-                    lanes.Add(lane);
-            }
-            if (lanes.Count > 0)
-            {
-                using (var arr = new NativeArray<Entity>(lanes.ToArray(), Allocator.Temp))
-                {
-                    EntityManager.RemoveComponent<Overridden>(arr);
-                    EntityManager.AddComponent<Updated>(arr);
-                }
-            }
-            m_OurHiddenLanes.Clear();
+            // Called from the UI phase. An Updated tag added there can be cleaned up before the search trees see it, so only clear
+            // the flags here and let the next OnUpdate (Modification4B) reconcile: with nothing wanted it shows every lane and arrow.
+            m_SeenRevision = -1;
+            Mod.Log.Info($"VanillaClear: restoring {m_OurHiddenLanes.Count} vanilla marking lane(s) and {m_OurHiddenArrows.Count} arrow(s).");
 
             // Ask every configured junction's nodes & internal edges to redraw their vanilla arrows
             JunctionRenderSystem render = JunctionRenderSystem.Instance;
@@ -180,17 +382,24 @@ namespace JunctionMarkings
                 }
                 VanillaRoadRefreshSystem.Instance?.Enqueue(toRefresh);
             }
-            Mod.Log.Info($"VanillaClear: restored {lanes.Count} vanilla marking lane(s).");
         }
 
         internal List<Entity> StripForSave()
         {
             m_SavePaused = true;
+            foreach (Entity lane in m_OurCuts.Keys)
+                if (EntityManager.Exists(lane) && EntityManager.HasBuffer<CutRange>(lane))
+                    EntityManager.RemoveComponent<CutRange>(lane);
             var taken = new List<Entity>();
             foreach (Entity lane in m_OurHiddenLanes)
             {
                 if (EntityManager.Exists(lane) && EntityManager.HasComponent<Overridden>(lane))
                     taken.Add(lane);
+            }
+            foreach (Entity arrow in m_OurHiddenArrows)
+            {
+                if (EntityManager.Exists(arrow) && EntityManager.HasComponent<Overridden>(arrow))
+                    taken.Add(arrow);
             }
             if (taken.Count > 0)
             {
@@ -203,6 +412,9 @@ namespace JunctionMarkings
         internal void RestoreAfterSave(List<Entity> lanes)
         {
             m_SavePaused = false;
+            foreach (var kv in m_OurCuts)
+                if (EntityManager.Exists(kv.Key) && !EntityManager.HasComponent<Deleted>(kv.Key))
+                    WriteCut(kv.Key, kv.Value);
             if (lanes != null && lanes.Count > 0)
             {
                 var valid = new List<Entity>(lanes.Count);
@@ -220,7 +432,9 @@ namespace JunctionMarkings
         private void ReconcileAll(JunctionRenderSystem render)
         {
             var wantedHidden = new HashSet<Entity>();
+            var clearedNodes = new HashSet<Entity>();
             var decalBoxes = new List<Bounds2>();
+            var arrowRoads = new Dictionary<string, List<Entity>>();
 
             foreach (var entry in render.Entries.Values)
             {
@@ -235,6 +449,7 @@ namespace JunctionMarkings
                     foreach (Entity node in entry.Nodes)
                     {
                         CollectSubMarkingLanes(node, wantedHidden);
+                        clearedNodes.Add(node);
                         if (EntityManager.TryGetBuffer(node, true, out DynamicBuffer<ConnectedEdge> ce))
                         {
                             for (int i = 0; i < ce.Length; i++)
@@ -255,6 +470,9 @@ namespace JunctionMarkings
                 {
                     float r = ws.Radius + 4f;
                     decalBoxes.Add(new Bounds2(new float2(ws.Center.X - r, ws.Center.Z - r), new float2(ws.Center.X + r, ws.Center.Z + r)));
+                    var roads = new List<Entity>();
+                    CollectRefreshTargets(entry, roads);
+                    arrowRoads[entry.Key] = roads;
                 }
             }
 
@@ -293,8 +511,24 @@ namespace JunctionMarkings
             m_OurHiddenLanes.Clear();
             m_OurHiddenLanes.UnionWith(wantedHidden);
 
-            if (decalBoxes.Count > 0)
-                RemoveDecalsInBoxes(decalBoxes, render);
+            ReconcileCuts(clearedNodes);
+            ReconcileArrows(decalBoxes, arrowRoads, render);
+        }
+
+        private void ReconcileArrows(List<Bounds2> boxes, Dictionary<string, List<Entity>> arrowRoads, JunctionRenderSystem render)
+        {
+            HashSet<Entity> wanted = boxes.Count > 0 ? CollectArrowsInBoxes(boxes, render) : new HashSet<Entity>();
+            m_OurHiddenArrows.ExceptWith(wanted);
+            SetHidden(m_OurHiddenArrows, false);
+            SetHidden(wanted, true);
+            m_OurHiddenArrows.Clear();
+            m_OurHiddenArrows.UnionWith(wanted);
+
+            foreach (var kv in m_ArrowAreaRoads)
+                if (!arrowRoads.ContainsKey(kv.Key))
+                    VanillaRoadRefreshSystem.Instance?.Enqueue(kv.Value);
+            m_ArrowAreaRoads.Clear();
+            foreach (var kv in arrowRoads) m_ArrowAreaRoads[kv.Key] = kv.Value;
         }
 
         private void CheckNewLanes(JunctionRenderSystem render)
@@ -325,7 +559,8 @@ namespace JunctionMarkings
 
         private void CheckNewDecals(JunctionRenderSystem render)
         {
-            var doomed = new List<Entity>();
+            var toHide = new List<Entity>();
+            var toShow = new List<Entity>();
             using (NativeArray<Entity> changed = m_ChangedDecals.ToEntityArray(Allocator.Temp))
             {
                 for (int i = 0; i < changed.Length; i++)
@@ -334,18 +569,18 @@ namespace JunctionMarkings
                     if (!IsArrowDecal(e)) continue;
                     float3 pos = EntityManager.GetComponentData<Game.Objects.Transform>(e).m_Position;
                     if (IsInsideAnyClearingZone(render, pos, wantLines: false))
-                        doomed.Add(e);
+                        toHide.Add(e);
+                    else if (m_OurHiddenArrows.Contains(e)) // the game reused a hidden arrow somewhere else
+                        toShow.Add(e);
                 }
             }
-            if (doomed.Count > 0)
-            {
-                using (var arr = new NativeArray<Entity>(doomed.ToArray(), Allocator.Temp))
-                    EntityManager.AddComponent<Deleted>(arr);
-                RemovedDecalCount += doomed.Count;
-            }
+            SetHidden(toHide, true);
+            SetHidden(toShow, false);
+            m_OurHiddenArrows.UnionWith(toHide);
+            m_OurHiddenArrows.ExceptWith(toShow);
         }
 
-        private void RemoveDecalsInBoxes(List<Bounds2> boxes, JunctionRenderSystem render)
+        private HashSet<Entity> CollectArrowsInBoxes(List<Bounds2> boxes, JunctionRenderSystem render)
         {
             NativeQuadTree<Entity, QuadTreeBoundsXZ> tree = m_ObjectSearch.GetStaticSearchTree(true, out JobHandle deps);
             deps.Complete();
@@ -357,7 +592,7 @@ namespace JunctionMarkings
             }
 
             var seen = new HashSet<Entity>();
-            var doomed = new List<Entity>();
+            var arrows = new HashSet<Entity>();
             for (int i = 0; i < found.Count; i++)
             {
                 Entity e = found[i];
@@ -365,14 +600,9 @@ namespace JunctionMarkings
                 if (!EntityManager.HasComponent<Game.Objects.Secondary>(e) || !IsArrowDecal(e)) continue;
                 if (!EntityManager.TryGetComponent(e, out Game.Objects.Transform tr)) continue;
                 if (IsInsideAnyClearingZone(render, tr.m_Position, wantLines: false))
-                    doomed.Add(e);
+                    arrows.Add(e);
             }
-            if (doomed.Count > 0)
-            {
-                using (var arr = new NativeArray<Entity>(doomed.ToArray(), Allocator.Temp))
-                    EntityManager.AddComponent<Deleted>(arr);
-                RemovedDecalCount += doomed.Count;
-            }
+            return arrows;
         }
 
         private bool IsLaneOwnerHidden(JunctionRenderSystem render, Entity owner)

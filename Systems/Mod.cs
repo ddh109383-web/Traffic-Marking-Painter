@@ -15,7 +15,7 @@ namespace JunctionMarkings
         public const string kModName = "JunctionMarkings";
         public const string kDisplayName = "Traffic Marking Painter";
         public const string kDisplayNameZh = "交通标线画家";
-        public const string kVersion = "0.3.6";
+        public const string kVersion = "0.4.0";
 
         public static readonly ILog Log = LogManager.GetLogger($"{kModName}.{nameof(Mod)}").SetShowsErrorsInUI(false);
         internal static string ModDirectory { get; private set; }
@@ -66,6 +66,7 @@ namespace JunctionMarkings
             // Vanilla junction/roundabout marking clearing (Modification4B + late re-tag at end of ModificationEnd for Anarchy/Move It)
             updateSystem.UpdateAfter<VanillaClearSystem>(SystemUpdatePhase.Modification4B);
             updateSystem.UpdateAfter<VanillaClearLateSystem>(SystemUpdatePhase.ModificationEnd);
+            updateSystem.UpdateAfter<RoadWatchSystem>(SystemUpdatePhase.ModificationEnd);
             updateSystem.UpdateAt<VanillaRoadRefreshSystem>(SystemUpdatePhase.Modification1);
 
             // Interactive tool & UI

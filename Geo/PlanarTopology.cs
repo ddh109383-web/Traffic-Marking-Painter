@@ -27,6 +27,8 @@ namespace JunctionMarkings.Geo
     {
         public readonly List<BoundaryArcRef> Arcs = new List<BoundaryArcRef>();
         public readonly List<Vec2> Polygon = new List<Vec2>();
+        /// <summary>Index in Polygon where each arc starts.</summary>
+        public readonly List<int> ArcStarts = new List<int>();
         public float Area;
         public Vec2 Centroid;
         public Bounds2D Bounds;
@@ -45,15 +47,20 @@ namespace JunctionMarkings.Geo
         private const float kDedupT = 0.008f;
 
         /// <summary>Finds all XZ intersections between two cubic Beziers, sorted by tA.</summary>
-        public static List<(float TA, float TB, Vec2 Point)> IntersectBeziers(CubicBezier a, CubicBezier b, float eps = 0.002f)
+        public static List<(float TA, float TB, Vec2 Point)> IntersectBeziers(CubicBezier a, CubicBezier b, float eps = 0.002f) =>
+            IntersectBeziers(a, b, null, null, eps);
+
+        /// <summary>Same, with the sampled points of either curve passed in when the caller already has them.</summary>
+        private static List<(float TA, float TB, Vec2 Point)> IntersectBeziers(CubicBezier a, CubicBezier b, List<(float T, Vec2 P)> ptsA, List<(float T, Vec2 P)> ptsB, float eps)
         {
             var raw = new List<(float TA, float TB, Vec2 Point)>();
             if (!a.ControlBoundsXZ().Overlaps(b.ControlBoundsXZ(), 0.05f))
                 return raw;
 
             // Adaptive polyline pre-pass (fast, guaranteed to catch tangent & multiple crossings!) + Newton refinement
-            var ptsA = SampleWithT(a, 0.75f, 0.01f);
-            var ptsB = SampleWithT(b, 0.75f, 0.01f);
+            ptsA = ptsA ?? SampleWithT(a, 0.75f, 0.01f);
+            Bounds2D boxB = b.ControlBoundsXZ();
+            ptsB = ptsB ?? SampleWithT(b, 0.75f, 0.01f);
 
             for (int i = 0; i + 1 < ptsA.Count; i++)
             {
@@ -61,7 +68,7 @@ namespace JunctionMarkings.Geo
                 float ta0 = ptsA[i].T, ta1 = ptsA[i + 1].T;
                 float minAX = Math.Min(a0.X, a1.X) - 0.02f, maxAX = Math.Max(a0.X, a1.X) + 0.02f;
                 float minAZ = Math.Min(a0.Z, a1.Z) - 0.02f, maxAZ = Math.Max(a0.Z, a1.Z) + 0.02f;
-
+                if (boxB.MaxX < minAX - 0.01f || boxB.MinX > maxAX + 0.01f || boxB.MaxZ < minAZ - 0.01f || boxB.MinZ > maxAZ + 0.01f) continue;
                 for (int j = 0; j + 1 < ptsB.Count; j++)
                 {
                     Vec2 b0 = ptsB[j].P, b1 = ptsB[j + 1].P;
@@ -198,13 +205,19 @@ namespace JunctionMarkings.Geo
         public static List<CurveIntersection> FindAllIntersections(IReadOnlyList<MarkingCurve> curves)
         {
             var result = new List<CurveIntersection>();
+            var boxes = new Bounds2D[curves.Count];
+            var samples = new List<(float T, Vec2 P)>[curves.Count];
+            for (int i = 0; i < curves.Count; i++) boxes[i] = curves[i].Geometry.ControlBoundsXZ();
             for (int i = 0; i < curves.Count; i++)
             {
                 MarkingCurve a = curves[i];
                 for (int j = i + 1; j < curves.Count; j++)
                 {
                     MarkingCurve b = curves[j];
-                    var hits = IntersectBeziers(a.Geometry, b.Geometry);
+                    if (!boxes[i].Overlaps(boxes[j], 0.05f)) continue;
+                    if (samples[i] == null) samples[i] = SampleWithT(a.Geometry, 0.75f, 0.01f);
+                    if (samples[j] == null) samples[j] = SampleWithT(b.Geometry, 0.75f, 0.01f);
+                    var hits = IntersectBeziers(a.Geometry, b.Geometry, samples[i], samples[j], 0.002f);
                     for (int k = 0; k < hits.Count; k++)
                         result.Add(new CurveIntersection(a.Id, b.Id, hits[k].TA, hits[k].TB, hits[k].Point));
                 }
@@ -513,7 +526,7 @@ namespace JunctionMarkings.Geo
                     keptInvisibleForFiller = true;
                 else
                 {
-                    ws.Curves.Remove(curve);
+                    ws.RemoveCurves(c => c == curve);
                     removedCurve = true;
                 }
             }
@@ -769,6 +782,7 @@ namespace JunctionMarkings.Geo
                 {
                     HalfEdge he = loop[i];
                     face.Arcs.Add(new BoundaryArcRef { CurveId = he.CurveId, T0 = he.T0, T1 = he.T1 });
+                    face.ArcStarts.Add(poly.Count);
                     var sampled = he.SubCurve.SampleAdaptive(0.6f, 0.01f);
                     for (int k = 0; k < sampled.Count - 1; k++)
                     {
@@ -811,6 +825,91 @@ namespace JunctionMarkings.Geo
             return null;
         }
 
+        /// <summary>True when the filler was made from this region, alone or merged with others.</summary>
+        public static bool CoversFace(AreaFiller filler, EnclosedFace face)
+        {
+            if (PointInPolygon(face.Polygon, filler.SeedPoint)) return true;
+            for (int i = 0; i < filler.ExtraSeeds.Count; i++)
+                if (PointInPolygon(face.Polygon, filler.ExtraSeeds[i])) return true;
+            return false;
+        }
+
+        /// <summary>
+        /// The live region of a filler, with all merged regions joined and optionally one more added.
+        /// Null when a region is gone or the regions do not form one outline.
+        /// </summary>
+        public static EnclosedFace PickFillerFace(AreaFiller filler, IReadOnlyList<EnclosedFace> liveFaces, EnclosedFace add = null)
+        {
+            if (liveFaces == null) return null;
+            var parts = new List<EnclosedFace>();
+            for (int i = -1; i < filler.ExtraSeeds.Count; i++)
+            {
+                EnclosedFace f = PickFaceAt(liveFaces, i < 0 ? filler.SeedPoint : filler.ExtraSeeds[i]);
+                if (f == null) return null;
+                if (!parts.Contains(f)) parts.Add(f); // the line between two regions may have been deleted
+            }
+            if (add != null && !parts.Contains(add)) parts.Add(add);
+            return MergeFaces(parts);
+        }
+
+        /// <summary>Joins neighbouring regions by dropping the edges they share. Null when the result is not a single closed outline.</summary>
+        public static EnclosedFace MergeFaces(IReadOnlyList<EnclosedFace> parts)
+        {
+            if (parts.Count == 0) return null;
+            if (parts.Count == 1) return parts[0];
+
+            // Both sides of an edge come from the same split of the same curve, so their parameters match exactly, swapped
+            var owner = new Dictionary<(string, float, float), (int Face, int Arc)>();
+            int total = 0;
+            for (int f = 0; f < parts.Count; f++)
+                for (int a = 0; a < parts[f].Arcs.Count; a++, total++)
+                    owner[(parts[f].Arcs[a].CurveId, parts[f].Arcs[a].T0, parts[f].Arcs[a].T1)] = (f, a);
+            bool TryTwin((int Face, int Arc) e, out (int Face, int Arc) twin)
+            {
+                BoundaryArcRef r = parts[e.Face].Arcs[e.Arc];
+                return owner.TryGetValue((r.CurveId, r.T1, r.T0), out twin) && twin.Face != e.Face;
+            }
+
+            int outer = 0;
+            (int Face, int Arc) start = (-1, -1);
+            for (int f = 0; f < parts.Count; f++)
+                for (int a = 0; a < parts[f].Arcs.Count; a++)
+                {
+                    if (TryTwin((f, a), out _)) continue;
+                    if (outer++ == 0) start = (f, a);
+                }
+            if (outer == 0 || outer == total) return null;
+
+            var merged = new EnclosedFace();
+            (int Face, int Arc) cur = start;
+            do
+            {
+                EnclosedFace p = parts[cur.Face];
+                merged.Arcs.Add(p.Arcs[cur.Arc]);
+                merged.ArcStarts.Add(merged.Polygon.Count);
+                int end = cur.Arc + 1 < p.ArcStarts.Count ? p.ArcStarts[cur.Arc + 1] : p.Polygon.Count;
+                for (int k = p.ArcStarts[cur.Arc]; k < end && k < p.Polygon.Count; k++)
+                    if (merged.Polygon.Count == 0 || Vec2.Distance(merged.Polygon[merged.Polygon.Count - 1], p.Polygon[k]) > 0.02f)
+                        merged.Polygon.Add(p.Polygon[k]);
+
+                // Next edge of this region; where that edge is shared, carry on along the neighbour behind it
+                cur = (cur.Face, (cur.Arc + 1) % p.Arcs.Count);
+                for (int guard = 0; TryTwin(cur, out (int Face, int Arc) twin); guard++)
+                {
+                    if (guard > total) return null;
+                    cur = (twin.Face, (twin.Arc + 1) % parts[twin.Face].Arcs.Count);
+                }
+            } while (cur != start && merged.Arcs.Count <= outer);
+
+            // Anything left over means a second outline: regions that do not touch, or a hole in the middle
+            if (merged.Arcs.Count != outer || merged.Polygon.Count < 3) return null;
+            merged.Area = SignedArea(merged.Polygon);
+            if (merged.Area <= 0f) return null;
+            merged.Bounds = Bounds2D.FromPoints(merged.Polygon);
+            merged.Centroid = ComputeInteriorPoint(merged.Polygon, merged.Bounds);
+            return merged;
+        }
+
         /// <summary>Rebuilds an AreaFiller's high-resolution curved boundary polygon from its BoundaryArcs or SeedPoint.</summary>
         public static List<Vec2> ResolveFillerPolygon(AreaFiller filler, JunctionWorkspace ws, IReadOnlyList<EnclosedFace> liveFaces)
         {
@@ -822,8 +921,11 @@ namespace JunctionMarkings.Geo
             if (liveFaces != null && liveFaces.Count > 0)
             {
                 EnclosedFace live = PickFaceAt(liveFaces, filler.SeedPoint);
-                if (live != null)
+                if (live != null && filler.ExtraSeeds.Count == 0)
                     return new List<Vec2>(live.Polygon);
+                EnclosedFace merged = PickFillerFace(filler, liveFaces);
+                if (merged != null)
+                    return new List<Vec2>(merged.Polygon);
             }
 
             // 2. Rebuild directly from stored BoundaryArcs if curves exist

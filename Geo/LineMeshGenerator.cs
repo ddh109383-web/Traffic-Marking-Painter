@@ -52,6 +52,7 @@ namespace JunctionMarkings.Geo
                     break;
 
                 case LineStyleKind.DoubleSolid:
+                case LineStyleKind.StopYield:
                 {
                     float off = (style.Width + style.DoubleGap) * 0.5f;
                     EmitContinuousRibbon(sub, -off, style.Width, style.Layer, surface, target);
@@ -60,6 +61,7 @@ namespace JunctionMarkings.Geo
                 }
 
                 case LineStyleKind.DoubleDashed:
+                case LineStyleKind.SlowYield:
                 {
                     float off = (style.Width + style.DoubleGap) * 0.5f;
                     EmitDashedRibbon(sub, -off, style.Width, style.DashLength, style.GapLength, phase, style.Layer, surface, target);
@@ -289,86 +291,75 @@ namespace JunctionMarkings.Geo
         }
 
         /// <summary>
-        /// Emits a low 3D raised physical curb/island block along the curve (like the white bus-lane separator curb in Image 2).
+        /// Emits a solid raised curb shaped like the vanilla road curb: upright walls, a small rounded top edge and a flat top.
         /// </summary>
         private static void EmitRaisedCurb3D(CubicBezier curve, LineStyle style, SurfaceField surface, MeshData mesh)
         {
             float w = Math.Max(0.18f, style.Width);
-            float h = Math.Max(0.06f, Math.Min(0.25f, style.CurbHeight));
-            float bevel = Math.Min(w * 0.22f, 0.04f);
-            float halfBot = w * 0.5f;
-            float halfTop = Math.Max(0.04f, halfBot - bevel);
+            float h = Math.Max(0.05f, Math.Min(1.0f, style.CurbHeight));
+            float bevel = Math.Min(0.025f, Math.Min(w * 0.15f, h * 0.3f));
+            float half = w * 0.5f;
 
-            var pts = curve.SampleAdaptive(0.8f, 0.015f);
+            // Finer than flat paint: facets on an upright wall are much easier to see
+            var pts = curve.SampleAdaptive(0.5f, 0.003f);
             if (pts.Count < 2) return;
 
             int n = pts.Count;
-            var botL = new Vec3[n];
-            var botR = new Vec3[n];
-            var topL = new Vec3[n];
-            var topR = new Vec3[n];
-
+            var right = new Vec2[n];
+            var rings = new Vec3[n][]; // left foot, left wall top, top left, top right, right wall top, right foot
             for (int i = 0; i < n; i++)
             {
-                Vec2 tan;
-                if (i == 0) tan = (pts[1].XZ - pts[0].XZ).Normalized();
-                else if (i == n - 1) tan = (pts[i].XZ - pts[i - 1].XZ).Normalized();
-                else tan = ((pts[i].XZ - pts[i - 1].XZ).Normalized() + (pts[i + 1].XZ - pts[i].XZ).Normalized()).Normalized();
-                Vec2 right = tan.Right();
-                float lx = pts[i].X - right.X * halfBot;
-                float lz = pts[i].Z - right.Z * halfBot;
-                float rx = pts[i].X + right.X * halfBot;
-                float rz = pts[i].Z + right.Z * halfBot;
-                float y0 = surface != null ? surface.SampleY(pts[i].X, pts[i].Z, pts[i].Y) : pts[i].Y;
-                float yL = surface != null ? surface.SampleY(lx, lz, y0) : y0;
-                float yR = surface != null ? surface.SampleY(rx, rz, y0) : y0;
-                // Embed curb skirt 4 cm into asphalt so crowned/banked road decks never leave a daylight gap underneath
-                float yBotL = Math.Min(y0, yL) - 0.04f;
-                float yBotR = Math.Min(y0, yR) - 0.04f;
-                botL[i] = new Vec3(lx, yBotL, lz);
-                botR[i] = new Vec3(rx, yBotR, rz);
-                topL[i] = new Vec3(pts[i].X - right.X * halfTop, y0 + h, pts[i].Z - right.Z * halfTop);
-                topR[i] = new Vec3(pts[i].X + right.X * halfTop, y0 + h, pts[i].Z + right.Z * halfTop);
+                Vec2 tan = i == 0 ? curve.TangentXZ(0f)
+                    : i == n - 1 ? curve.TangentXZ(1f)
+                    : ((pts[i].XZ - pts[i - 1].XZ).Normalized() + (pts[i + 1].XZ - pts[i].XZ).Normalized()).Normalized();
+                Vec2 r = tan.Right();
+                right[i] = r;
+                Vec3 p = pts[i];
+                Vec3 At(float lateral, float y) => new Vec3(p.X + r.X * lateral, y, p.Z + r.Z * lateral);
+                float y0 = surface != null ? surface.SampleY(p.X, p.Z, p.Y) : p.Y;
+                float yL = surface != null ? surface.SampleY(p.X - r.X * half, p.Z - r.Z * half, y0) : y0;
+                float yR = surface != null ? surface.SampleY(p.X + r.X * half, p.Z + r.Z * half, y0) : y0;
+                // Embed the foot 4 cm into the asphalt so crowned/banked road decks never leave a daylight gap underneath
+                rings[i] = new[]
+                {
+                    At(-half, Math.Min(y0, yL) - 0.04f),
+                    At(-half, y0 + h - bevel),
+                    At(-half + bevel, y0 + h),
+                    At(half - bevel, y0 + h),
+                    At(half, y0 + h - bevel),
+                    At(half, Math.Min(y0, yR) - 0.04f)
+                };
             }
 
-            // Top face
+            // Normals are shared along the curve so walls shade as one smooth surface, and turn from the wall to straight up across the edge
+            void Strip(int i, int a, int b, Vec3 na0, Vec3 nb0, Vec3 na1, Vec3 nb1)
+            {
+                int v0 = mesh.AddVertex(rings[i][a], na0);
+                int v1 = mesh.AddVertex(rings[i][b], nb0);
+                int v2 = mesh.AddVertex(rings[i + 1][b], nb1);
+                int v3 = mesh.AddVertex(rings[i + 1][a], na1);
+                mesh.AddQuadFacing(v0, v1, v2, v3, (na0 + nb0 + na1 + nb1).Normalized());
+            }
+
             for (int i = 0; i + 1 < n; i++)
             {
-                int a = mesh.AddVertex(topL[i], Vec3.Up);
-                int b = mesh.AddVertex(topR[i], Vec3.Up);
-                int c = mesh.AddVertex(topR[i + 1], Vec3.Up);
-                int d = mesh.AddVertex(topL[i + 1], Vec3.Up);
-                mesh.AddQuadFacing(a, b, c, d, Vec3.Up);
-
-                // Left side wall
-                Vec3 nL = Vec3.Cross(topL[i] - botL[i], botL[i + 1] - botL[i]).Normalized();
-                int l0 = mesh.AddVertex(botL[i], nL);
-                int l1 = mesh.AddVertex(topL[i], nL);
-                int l2 = mesh.AddVertex(topL[i + 1], nL);
-                int l3 = mesh.AddVertex(botL[i + 1], nL);
-                mesh.AddQuadFacing(l0, l1, l2, l3, nL);
-
-                // Right side wall
-                Vec3 nR = Vec3.Cross(botR[i + 1] - botR[i], topR[i] - botR[i]).Normalized();
-                int r0 = mesh.AddVertex(botR[i], nR);
-                int r1 = mesh.AddVertex(botR[i + 1], nR);
-                int r2 = mesh.AddVertex(topR[i + 1], nR);
-                int r3 = mesh.AddVertex(topR[i], nR);
-                mesh.AddQuadFacing(r0, r1, r2, r3, nR);
+                Vec3 r0 = new Vec3(right[i], 0f), r1 = new Vec3(right[i + 1], 0f);
+                Strip(i, 0, 1, -r0, -r0, -r1, -r1);
+                Strip(i, 1, 2, -r0, Vec3.Up, -r1, Vec3.Up);
+                Strip(i, 2, 3, Vec3.Up, Vec3.Up, Vec3.Up, Vec3.Up);
+                Strip(i, 3, 4, Vec3.Up, r0, Vec3.Up, r1);
+                Strip(i, 4, 5, r0, r0, r1, r1);
             }
 
-            // Start & End caps
-            AddEndCap(mesh, botL[0], botR[0], topR[0], topL[0], new Vec3((pts[0].XZ - pts[1].XZ).Normalized(), 0f));
-            AddEndCap(mesh, botR[n - 1], botL[n - 1], topL[n - 1], topR[n - 1], new Vec3((pts[n - 1].XZ - pts[n - 2].XZ).Normalized(), 0f));
+            AddEndCap(mesh, rings[0], new Vec3(-curve.TangentXZ(0f), 0f));
+            AddEndCap(mesh, rings[n - 1], new Vec3(curve.TangentXZ(1f), 0f));
         }
 
-        private static void AddEndCap(MeshData mesh, Vec3 a, Vec3 b, Vec3 c, Vec3 d, Vec3 n)
+        private static void AddEndCap(MeshData mesh, Vec3[] ring, Vec3 normal)
         {
-            int i0 = mesh.AddVertex(a, n);
-            int i1 = mesh.AddVertex(b, n);
-            int i2 = mesh.AddVertex(c, n);
-            int i3 = mesh.AddVertex(d, n);
-            mesh.AddQuadFacing(i0, i1, i2, i3, n);
+            int first = mesh.VertexCount;
+            for (int i = 0; i < ring.Length; i++) mesh.AddVertex(ring[i], normal);
+            for (int i = 1; i + 1 < ring.Length; i++) mesh.AddTriangleFacing(first, first + i, first + i + 1, normal);
         }
 
         /// <summary>
@@ -467,7 +458,9 @@ namespace JunctionMarkings.Geo
                 float u = s / total;
                 float localW = startW + (endW - startW) * u;
                 float innerSpan = Math.Max(0.9f, localW - borderW * 2f);
-                float cw = Math.Min(innerSpan * 0.36f, 1.12f);
+                float cw = style.ArrowWidth > 0.05f
+                    ? Math.Max(0.30f, Math.Min(innerSpan, style.ArrowWidth) * 0.5f)
+                    : Math.Min(innerSpan * 0.36f, 1.12f);
                 float cd = cw * 0.88f;
                 float thick = Math.Max(0.20f, cw * 0.30f);
 
@@ -862,9 +855,8 @@ namespace JunctionMarkings.Geo
             float total = arc.TotalLength;
             if (total < 0.05f) return;
 
-            float s = ((phase % period) + period) % period;
-            if (s > dashLen) s -= period;
-            for (; s < total; s += period)
+            // Same phase convention as EmitDashedRibbon, so tapered and constant-width segments of one stroke stay in step
+            for (float s = -(((phase % period) + period) % period); s < total; s += period)
             {
                 float s0 = Math.Max(0f, s);
                 float s1 = Math.Min(total, s + dashLen);
@@ -988,7 +980,8 @@ namespace JunctionMarkings.Geo
             }
 
             if (k == LineStyleKind.DoubleSolid || k == LineStyleKind.DoubleDashed ||
-                k == LineStyleKind.SolidDashed || k == LineStyleKind.DashedSolid)
+                k == LineStyleKind.SolidDashed || k == LineStyleKind.DashedSolid ||
+                k == LineStyleKind.StopYield || k == LineStyleKind.SlowYield)
             {
                 float sw = Math.Max(0.08f, Math.Min(0.60f, style.Width));
                 float half = (sw + Math.Max(0.06f, style.DoubleGap)) * 0.5f;

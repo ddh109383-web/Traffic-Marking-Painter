@@ -103,6 +103,7 @@ namespace JunctionMarkings.Geo
         public float HeightOffset;
         public int Layer;
         public float SeedX, SeedZ;
+        public List<float> ExtraSeedsXZ; // x, z pairs of merged regions; null for a single region
         public List<BoundaryArcRef> BoundaryArcs = new List<BoundaryArcRef>();
         public List<float> FallbackXY = new List<float>();
     }
@@ -244,6 +245,11 @@ namespace JunctionMarkings.Geo
                     AngleDeg = f.AngleDeg, Phase = f.Phase, Inset = f.Inset, HeightOffset = f.HeightOffset, Layer = f.Layer,
                     SeedX = f.SeedPoint.X, SeedZ = f.SeedPoint.Z
                 };
+                if (f.ExtraSeeds.Count > 0)
+                {
+                    sf.ExtraSeedsXZ = new List<float>();
+                    foreach (Vec2 p in f.ExtraSeeds) { sf.ExtraSeedsXZ.Add(p.X); sf.ExtraSeedsXZ.Add(p.Z); }
+                }
                 sf.BoundaryArcs.AddRange(f.BoundaryArcs);
                 foreach (Vec2 p in f.FallbackPolygon) { sf.FallbackXY.Add(p.X); sf.FallbackXY.Add(p.Z); }
                 dto.Fillers.Add(sf);
@@ -347,6 +353,9 @@ namespace JunctionMarkings.Geo
                     AngleDeg = sf.AngleDeg, Phase = sf.Phase, Inset = sf.Inset, HeightOffset = sf.HeightOffset, Layer = sf.Layer,
                     SeedPoint = new Vec2(sf.SeedX, sf.SeedZ)
                 };
+                if (sf.ExtraSeedsXZ != null)
+                    for (int i = 0; i + 1 < sf.ExtraSeedsXZ.Count; i += 2)
+                        f.ExtraSeeds.Add(new Vec2(sf.ExtraSeedsXZ[i], sf.ExtraSeedsXZ[i + 1]));
                 f.BoundaryArcs.AddRange(sf.BoundaryArcs);
                 for (int i = 0; i + 1 < sf.FallbackXY.Count; i += 2)
                     f.FallbackPolygon.Add(new Vec2(sf.FallbackXY[i], sf.FallbackXY[i + 1]));

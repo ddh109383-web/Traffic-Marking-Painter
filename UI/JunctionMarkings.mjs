@@ -1,10 +1,14 @@
 const React = window.React;
-const { useState, useEffect, useRef } = React;
+const { useState, useEffect, useRef, useMemo } = React;
 const { bindValue, useValue, trigger } = window['cs2/api'];
 const { FloatingButton, Tooltip } = window['cs2/ui'];
 
 const state$ = bindValue('JunctionMarkings', 'state', '{}');
 const strings$ = bindValue('JunctionMarkings', 'strings', '{}');
+const pickHover$ = bindValue('JunctionMarkings', 'pickHover', '');
+const areas$ = bindValue('JunctionMarkings', 'areas', '[]');
+const exported$ = bindValue('JunctionMarkings', 'exported', '');
+const parseJson = (raw, fallback) => { try { return JSON.parse(raw) || fallback; } catch { return fallback; } };
 const WELCOME_VERSION = '0.3.0';
 
 // CS2-TrafficToolbox localization engine:
@@ -111,18 +115,29 @@ const SHUTO_PRESETS = [
 
 const LINE_CATS = [
   {
-    id: 'basic', tone: 'peach', label: '基础标线',
+    id: 'along', tone: 'peach', label: '纵向标线',
     items: [
       { id: 1, label: '单实线' },
       { id: 2, label: '单虚线' },
       { id: 3, label: '双实线' },
+      { id: 4, label: '双虚线' },
       { id: 5, label: '实虚线' },
-      { id: 7, label: '粗虚线' },
-      { id: 11, label: '停止线' }
+      { id: 7, label: '粗虚线' }
     ]
   },
   {
-    id: 'shuto', tone: 'lime', label: '首都高/路段',
+    id: 'across', tone: 'lemon', label: '横向标线',
+    items: [
+      { id: 11, label: '停止线' },
+      { id: 20, label: '停车让行线' },
+      { id: 21, label: '减速让行线' },
+      { id: 9, label: '人行横道' },
+      { id: 10, label: '非机动横道' },
+      { id: 8, label: '鲨鱼齿让行' }
+    ]
+  },
+  {
+    id: 'shuto', tone: 'lime', label: '车道标线',
     items: [
       { id: 13, label: '双边彩块带' },
       { id: 14, label: '彩底白边 >' },
@@ -134,15 +149,7 @@ const LINE_CATS = [
     ]
   },
   {
-    id: 'crossing', tone: 'lemon', label: '让行过街',
-    items: [
-      { id: 8, label: '鲨鱼齿让行' },
-      { id: 9, label: '斑马线' },
-      { id: 10, label: '非机动横道' }
-    ]
-  },
-  {
-    id: 'curb', tone: 'mint', label: '立体路缘',
+    id: 'curb', tone: 'mint', label: '立体标线',
     items: [
       { id: 12, label: '3D 矮路缘' },
       { id: 0, label: '留空此分段', segOnly: true }
@@ -152,10 +159,11 @@ const LINE_CATS = [
 
 const LINE_KIND_NAMES = {
   0: '空白', 1: '单实线', 2: '单虚线', 3: '双实线', 4: '双虚线',
-  5: '实虚线', 6: '虚实线', 7: '粗虚线', 8: '鲨鱼齿', 9: '斑马线',
+  5: '实虚线', 6: '虚实线', 7: '粗虚线', 8: '鲨鱼齿', 9: '人行横道',
   10: '非机动横道', 11: '停止线', 12: '3D 矮路缘',
   13: '首都高双边彩块', 14: '彩底白边 >', 15: '整车道纯色带',
-  16: '单边彩块线', 17: '纵向减速锯齿', 18: '横向震荡条', 19: '斜纹路肩带'
+  16: '单边彩块线', 17: '纵向减速锯齿', 18: '横向震荡条', 19: '斜纹路肩带',
+  20: '停车让行线', 21: '减速让行线'
 };
 
 const FILL_TYPES = [
@@ -330,10 +338,11 @@ const STYLES = `
 .jm-elist-scroll{max-height:152rem;overflow-y:auto}
 .jm-erow{display:flex;align-items:center;margin-top:3rem;padding:4rem 6rem 4rem 8rem;border:1rem solid #e7dff7;border-radius:8rem;background:#ffffff;cursor:pointer}
 .jm-erow:first-child{margin-top:0}
-.jm-erow:hover{background:#f3edfc;border-color:#d9a032}
+.jm-erow:hover,.jm-erow[data-hov="1"]{background:#f3edfc;border-color:#d9a032}
 .jm-erow[data-sel="1"]{border-color:#7a5fd6;background:#ece5fc}
 .jm-edot{width:10rem;height:10rem;border-radius:50%;margin-right:7rem;border:1.5rem solid rgba(0,0,0,0.28);flex-shrink:0}
 .jm-ename{flex:1;min-width:0;font-size:12rem;font-weight:600;color:#2e2550;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-right:5rem}
+.jm-ehint{font-size:10.5rem;color:#7a5fd6;margin-right:8rem;white-space:nowrap;flex-shrink:0}
 .jm-emeta{font-size:10.5rem;color:#7a709e;margin-right:4rem;white-space:nowrap}
 
 /* Context Target & In-Place Action Bar */
@@ -394,8 +403,15 @@ const STYLES = `
 .jm-adv-txt strong{font-size:12.5rem;color:#2e2550}
 .jm-adv-txt small{font-size:10.5rem;color:#6c6290;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .jm-adv-right{display:flex;align-items:center;flex-shrink:0;margin-left:6rem}
+.jm-tunebar{margin:0 0 7rem;padding:6rem 8rem;border:1.5rem solid #e0a030;border-radius:9rem;background:#fff3d6;color:#7a5208;font-size:11.5rem;font-weight:700}
+.jm-tunebar-row{display:flex;flex-direction:row;align-items:center;justify-content:space-between}
+.jm-tunebar-item{display:flex;flex-direction:row;align-items:center;font-weight:600}
+.jm-tunebar-val{margin-left:6rem}
+.jm-tunebar-txt{flex:1;min-width:0}
+.jm-tunebar button{flex-shrink:0;margin-left:8rem;padding:3.5rem 10rem;border:0;border-radius:8rem;background:#b87a12;color:#ffffff;font-size:11rem;font-weight:700;white-space:nowrap}
+.jm-tunebar button:hover{background:#9a640a}
 .jm-adv-badge{padding:1.5rem 6rem;margin-right:5rem;border-radius:999rem;background:#fff3d6;border:1rem solid #f0c77a;color:#7a5208;font-size:10rem;font-weight:700}
-.jm-adv-pill{display:inline-flex;align-items:center;padding:2.5rem 8rem;border-radius:999rem;background:#7a5fd6;color:#ffffff;font-size:11rem;font-weight:700}
+.jm-adv-pill{display:flex;flex-direction:row;align-items:center;padding:2.5rem 8rem;border-radius:999rem;background:#7a5fd6;color:#ffffff;font-size:11rem;font-weight:700}
 .jm-adv-pill svg{margin-left:3rem;flex-shrink:0}
 .jm-adv-body{padding:6rem 8rem 8rem;border-top:1rem solid #dcd2f5;background:#faf8ff}
 .jm-recent-box{margin-bottom:6rem;padding-bottom:6rem;border-bottom:1rem dashed #d4caf2}
@@ -406,13 +422,15 @@ const STYLES = `
 .jm-tpl-save{margin-left:5rem;padding:4.5rem 10rem;border:0;border-radius:7rem;background:#7a5fd6;color:#ffffff;font-size:11rem;font-weight:700;white-space:nowrap;flex-shrink:0}
 .jm-tpl-save:hover{background:#8d73e3}
 .jm-recent-chips{display:flex;flex-wrap:wrap;margin:0 -2.5rem}
-.jm-tpl-chip{display:inline-flex;align-items:center;margin:2.5rem;border:1rem solid #d4caf2;border-radius:999rem;background:#ffffff;overflow:hidden;max-width:100%}
+.jm-tpl-chip{display:flex;flex-direction:row;align-items:center;margin:2.5rem;border:1rem solid #d4caf2;border-radius:8rem;background:#ffffff;overflow:hidden;max-width:100%;flex:0 0 auto}
 .jm-tpl-chip:hover{border-color:#7a5fd6}
-.jm-tpl-main{display:inline-flex;align-items:center;padding:3.5rem 7rem 3.5rem 8rem;border:0;background:transparent;color:#2e2550;font-size:11rem;font-weight:600;max-width:260rem}
+.jm-tpl-main{display:flex;flex-direction:row;align-items:center;min-height:25rem;padding:4rem 10rem;border:0;background:transparent;color:#2e2550;font-size:11rem;font-weight:600;max-width:260rem;min-width:0}
 .jm-tpl-main:hover{background:#ece5fc;color:#4b33b0}
+.jm-tpl-chip[data-on="1"]{border-color:#7a5fd6;background:#ece5fc}
+.jm-tpl-chip[data-on="1"] .jm-tpl-main{color:#4b33b0;font-weight:700}
 .jm-tpl-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .jm-rchip-dot{width:8rem;height:8rem;border-radius:50%;border:1rem solid rgba(0,0,0,0.22);margin-right:5rem;flex-shrink:0}
-.jm-tpl-act{display:inline-flex;align-items:center;justify-content:center;width:19rem;height:21rem;padding:0;border:0;border-left:1rem solid #ece5fa;background:transparent;color:#8a80ad;font-size:11rem;flex-shrink:0}
+.jm-tpl-act{display:flex;flex-direction:row;align-items:center;justify-content:center;width:22rem;height:25rem;padding:0;border:0;border-left:1rem solid #ece5fa;background:transparent;color:#8a80ad;font-size:11rem;flex-shrink:0}
 .jm-tpl-act:hover{background:#ece5fc;color:#4b33b0}
 .jm-tpl-act[data-del="1"]:hover{background:#fde4e9;color:#b4373f}
 .jm-recent-empty{margin:0;font-size:10.5rem;color:#8a80ad}
@@ -447,7 +465,7 @@ const STYLES = `
 .jm-segbar button:hover{background:#e5dbfa;border-color:#b8a5ea}
 .jm-segbar button[aria-pressed="true"]{background:#7a5fd6;border-color:#7a5fd6;color:#ffffff;font-weight:700}
 
-.jm-pill{display:inline-flex;align-items:center;margin:0 2rem;padding:1rem 7rem;border:1rem solid #ddd5f3;border-radius:999rem;font-size:10.5rem;color:#2e2550;background:#fdfcff;white-space:nowrap}
+.jm-pill{display:flex;flex-direction:row;align-items:center;margin:0 2rem;padding:1rem 7rem;border:1rem solid #ddd5f3;border-radius:999rem;font-size:10.5rem;color:#2e2550;background:#fdfcff;white-space:nowrap}
 .jm-pill[data-tone="mint"]{border-color:#c9bdf0;background:#ece5fc;color:#4b33b0;font-weight:600}
 .jm-pill[data-tone="amber"]{border-color:#f0c77a;background:#fff3d6;color:#7a5208;font-weight:600}
 .jm-pill[data-tone="rose"]{border-color:#f7a1a6;background:#f7a1a6;color:#6e1a24;font-weight:600}
@@ -462,6 +480,7 @@ const STYLES = `
 .jm-iconbtn{display:flex;align-items:center;justify-content:center;width:23rem;height:23rem;margin-left:3rem;padding:0;border:0;border-radius:999rem;background:transparent;color:#7a5fd6;flex-shrink:0}
 .jm-iconbtn:hover{background:rgba(122,95,214,0.14)}
 
+.jm-foldhead{flex:1;min-width:0;display:flex;align-items:center;padding:5rem 0;border:0;background:transparent;text-align:left;font-size:11.5rem;font-weight:600;color:#6c6290}
 .jm-statusline{margin:0 0 7rem;padding:5rem 9rem;border:1rem dashed #c9bdf0;border-radius:8rem;font-size:11.5rem;line-height:1.45;color:#5a5080;background:rgba(236,229,252,0.45)}
 .jm-hybrid-banner{display:flex;align-items:center;justify-content:space-between;margin:0 0 7rem;padding:6rem 9rem;border:1.5rem solid #9b59d0;border-radius:9rem;background:#f3e8ff;color:#5b21b6;font-size:11.5rem;font-weight:600}
 .jm-toast{margin:0 0 6rem;padding:5rem 9rem;border:1rem solid #f0c77a;border-radius:8rem;background:#fff3d6;color:#7a5208;font-size:11.5rem}
@@ -526,9 +545,11 @@ const STYLES = `
 .jm-theme-vanilla .jm-elist-box{background:#090d14;border-color:#1e2b3c}
 .jm-theme-vanilla .jm-elist-head{color:#7d91a8}
 .jm-theme-vanilla .jm-erow{background:#131b26;border-color:#1e2b3c}
-.jm-theme-vanilla .jm-erow:hover{background:#192434;border-color:#fbbf24}
+.jm-theme-vanilla .jm-erow:hover,.jm-theme-vanilla .jm-erow[data-hov="1"]{background:#192434;border-color:#fbbf24}
 .jm-theme-vanilla .jm-erow[data-sel="1"]{background:#0e2a38;border-color:#22d3ee}
+.jm-erow[data-hov="1"],.jm-theme-vanilla .jm-erow[data-hov="1"]{border-color:#fbbf24}
 .jm-theme-vanilla .jm-ename{color:#e6edf5}
+.jm-theme-vanilla .jm-ehint{color:#22d3ee}
 .jm-theme-vanilla .jm-emeta{color:#7d91a8}
 
 .jm-theme-vanilla .jm-targetbar{background:#131b26;border-color:#1e2b3c;color:#8da2b8}
@@ -574,6 +595,9 @@ const STYLES = `
 .jm-theme-vanilla .jm-adv-ic{background:#0e2a38;color:#22d3ee;border:1rem solid #1d5d73}
 .jm-theme-vanilla .jm-adv-txt strong{color:#e6edf5}
 .jm-theme-vanilla .jm-adv-txt small{color:#8da2b8}
+.jm-theme-vanilla .jm-tunebar{background:#2b2008;border-color:#fbbf24;color:#fbbf24}
+.jm-theme-vanilla .jm-tunebar button{background:#fbbf24;color:#1a1203}
+.jm-theme-vanilla .jm-tunebar button:hover{background:#fcd34d}
 .jm-theme-vanilla .jm-adv-badge{background:#261d0e;border-color:#785316;color:#fbbf24}
 .jm-theme-vanilla .jm-adv-pill{background:#0e2a38;color:#22d3ee;border:1rem solid #22d3ee}
 .jm-theme-vanilla .jm-adv-body{background:#0b1119;border-top-color:#1e2b3c}
@@ -587,6 +611,8 @@ const STYLES = `
 .jm-theme-vanilla .jm-tpl-chip:hover{border-color:#22d3ee}
 .jm-theme-vanilla .jm-tpl-main{color:#e6edf5}
 .jm-theme-vanilla .jm-tpl-main:hover{background:#0e2a38;color:#22d3ee}
+.jm-theme-vanilla .jm-tpl-chip[data-on="1"]{background:#0e2a38;border-color:#22d3ee}
+.jm-theme-vanilla .jm-tpl-chip[data-on="1"] .jm-tpl-main{color:#22d3ee}
 .jm-theme-vanilla .jm-rchip-dot{border-color:rgba(255,255,255,0.32)}
 .jm-theme-vanilla .jm-tpl-act{border-left-color:#1e2b3c;color:#7d91a8}
 .jm-theme-vanilla .jm-tpl-act:hover{background:#0e2a38;color:#22d3ee}
@@ -622,7 +648,7 @@ const STYLES = `
 .jm-theme-vanilla .jm-pill[data-tone="green"]{background:#0e2922;border-color:#1f5c4e;color:#34d399}
 .jm-theme-vanilla .jm-pill[data-tone="live"]{background:#0e2a38;border-color:#1d5d73;color:#38bdf8}
 
-.jm-theme-vanilla .jm-listhead{color:#7d91a8}
+.jm-theme-vanilla .jm-listhead,.jm-theme-vanilla .jm-foldhead{color:#7d91a8}
 .jm-theme-vanilla .jm-rulecard{background:#131b26;border-color:#1e2b3c}
 .jm-theme-vanilla .jm-rulecard:hover{background:#192434;border-color:#2b3d54}
 .jm-theme-vanilla .jm-rulecard[data-sel="1"]{border-color:#22d3ee;background:#0e2a38}
@@ -669,11 +695,20 @@ const CHEV_UP = svgIcon(12, h('path', { d: 'M6 15l6-6 6 6' }));
 
 function linePreviewSvg(kind, hex) {
   const mk = (...ch) => h('svg', { 'aria-hidden': true, width: 60, height: 16, viewBox: '0 0 64 20', fill: 'none' }, ...ch);
+  // Gameface ignores stroke-dasharray (dashes came out solid), so dashes are drawn one by one
+  const dashes = (y, w, on, off) => {
+    let d = '';
+    for (let x = 4; x < 60; x += on + off) d += `M${x} ${y}H${Math.min(60, x + on)}`;
+    return h('path', { d, stroke: hex, strokeWidth: w });
+  };
   if (kind === 1) return mk(h('line', { x1: 4, y1: 10, x2: 60, y2: 10, stroke: hex, strokeWidth: 3.2 }));
-  if (kind === 2) return mk(h('line', { x1: 4, y1: 10, x2: 60, y2: 10, stroke: hex, strokeWidth: 3, strokeDasharray: '10 7' }));
+  if (kind === 2) return mk(dashes(10, 3, 12, 10));
   if (kind === 3) return mk(h('line', { x1: 4, y1: 7, x2: 60, y2: 7, stroke: hex, strokeWidth: 2.2 }), h('line', { x1: 4, y1: 13, x2: 60, y2: 13, stroke: hex, strokeWidth: 2.2 }));
-  if (kind === 5) return mk(h('line', { x1: 4, y1: 7, x2: 60, y2: 7, stroke: hex, strokeWidth: 2.2 }), h('line', { x1: 4, y1: 13, x2: 60, y2: 13, stroke: hex, strokeWidth: 2.2, strokeDasharray: '8 6' }));
-  if (kind === 7) return mk(h('line', { x1: 4, y1: 10, x2: 60, y2: 10, stroke: hex, strokeWidth: 5, strokeDasharray: '8 6' }));
+  if (kind === 4) return mk(dashes(7, 2.2, 12, 10), dashes(13, 2.2, 12, 10));
+  if (kind === 5) return mk(h('line', { x1: 4, y1: 7, x2: 60, y2: 7, stroke: hex, strokeWidth: 2.2 }), dashes(13, 2.2, 12, 10));
+  if (kind === 20) return mk(h('line', { x1: 4, y1: 5.5, x2: 60, y2: 5.5, stroke: hex, strokeWidth: 4 }), h('line', { x1: 4, y1: 14.5, x2: 60, y2: 14.5, stroke: hex, strokeWidth: 4 }));
+  if (kind === 21) return mk(dashes(5.5, 4, 5.6, 2.8), dashes(14.5, 4, 5.6, 2.8));
+  if (kind === 7) return mk(dashes(10, 5, 12, 10));
   if (kind === 11) return mk(h('line', { x1: 4, y1: 10, x2: 60, y2: 10, stroke: hex, strokeWidth: 6 }));
   if (kind === 8) return mk(h('path', { d: 'M6 15L12 5L18 15ZM22 15L28 5L34 15ZM38 15L44 5L50 15Z', fill: hex }));
   if (kind === 9) return mk(h('path', { d: 'M8 3v14M18 3v14M28 3v14M38 3v14M48 3v14M58 3v14', stroke: hex, strokeWidth: 4 }));
@@ -712,7 +747,7 @@ function linePreviewSvg(kind, hex) {
     h('path', { d: 'M7 16L14 4M17 16L24 4M27 16L34 4M37 16L44 4M47 16L54 4', stroke: hex, strokeWidth: 2.4 })
   );
   return mk(
-    h('line', { x1: 12, y1: 10, x2: 52, y2: 10, stroke: '#7d91a8', strokeWidth: 2, strokeDasharray: '3 3' }),
+    h('path', { d: 'M12 10h4M20 10h4M28 10h4M36 10h4M44 10h4', stroke: '#7d91a8', strokeWidth: 2 }),
     h('path', { d: 'M26 5l12 10M38 5L26 15', stroke: '#fb7185', strokeWidth: 2.4, strokeLinecap: 'round' })
   );
 }
@@ -906,7 +941,7 @@ function WelcomeModal({ onDismiss }) {
         )
       ),
       h('div', { className: 'jm-modal-foot' },
-        h('small', null, '此公告每个大版本仅展示一次，可在「骨架/存档」中随时回看'),
+        h('small', null, '此公告每个大版本仅展示一次，可在「预设/存档」中随时回看'),
         h('button', { type: 'button', className: 'jm-modal-ok', onClick: onDismiss }, '知道了，开始画线')
       )
     )
@@ -916,11 +951,16 @@ function WelcomeModal({ onDismiss }) {
 function StudioPanel() {
   readStrings();
   const raw = useValue(state$) || '{}';
+  const areasRaw = useValue(areas$) || '[]';
+  const exportedJson = useValue(exported$) || '';
+  const st = useMemo(() => parseJson(raw, {}), [raw]);
+  const junctions = useMemo(() => parseJson(areasRaw, []), [areasRaw]);
   const [theme, setTheme] = useState(readTheme);
   const [manageOpen, setManageOpen] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [lineCat, setLineCat] = useState('basic');
+  const [regionsOpen, setRegionsOpen] = useState(false);
+  const [lineCat, setLineCat] = useState('along');
   const [symCat, setSymCat] = useState('std');
   const [advOpen, setAdvOpen] = useState(() => readStorage('jm.advOpen', '0') === '1');
   const [foldOpen, setFoldOpen] = useState(false);
@@ -937,11 +977,10 @@ function StudioPanel() {
   const panelRef = useRef(null);
   const dragRef = useRef(null);
   const elistRef = useRef(null);
+  const pickHoverId = useValue(pickHover$) || '';
   const mainScrollRef = useRef(null);
   const advBoxRef = useRef(null);
 
-  let st = {};
-  try { st = JSON.parse(raw); } catch {}
   const active = !!st.Active;
   const activeKey = st.JunctionKey || '';
   const selCurveId = st.SelectedCurveId || '';
@@ -955,6 +994,7 @@ function StudioPanel() {
       setPosition(null);
       setManageOpen(false);
       setSwitcherOpen(false);
+      setRegionsOpen(false);
       setSearchQuery('');
       setRenameKey('');
       setRenameDraft('');
@@ -975,11 +1015,18 @@ function StudioPanel() {
     clearHover();
   }, [activeKey]);
 
-  // Pin selected item at top of list box -> reset scrollTop to 0 so it's always immediately visible!
-  useEffect(() => {
+  // Rows keep their order; the list scrolls to the row that is selected, or under the mouse on the road, when it is out of view
+  const showRow = attr => {
     const box = elistRef.current;
-    if (box) box.scrollTop = 0;
-  }, [selCurveId, selFillerId, activeKey]);
+    const row = box && Array.from(box.children).find(r => r.getAttribute(attr) === '1');
+    if (!row) return;
+    const b = box.getBoundingClientRect(), r = row.getBoundingClientRect();
+    if (r.top < b.top) box.scrollTop -= b.top - r.top;
+    else if (r.bottom > b.bottom) box.scrollTop += r.bottom - b.bottom;
+  };
+  useEffect(() => { if (elistRef.current) elistRef.current.scrollTop = 0; }, [activeKey]);
+  useEffect(() => showRow('data-sel'), [selCurveId, selFillerId, activeKey]);
+  useEffect(() => showRow('data-hov'), [pickHoverId]);
 
   useEffect(() => {
     const endDrag = () => { dragRef.current = null; };
@@ -1024,6 +1071,11 @@ function StudioPanel() {
   const patchLine = patch => trigger('JunctionMarkings', 'setLineStyle', JSON.stringify({ ...ls, ...patch }));
   const patchFill = patch => trigger('JunctionMarkings', 'setFillerBrush', JSON.stringify({ ...fb, ...patch }));
   const patchSym = patch => trigger('JunctionMarkings', 'setSymbolBrush', JSON.stringify({ ...sb, ...patch }));
+  // Arrow width is a ratio of the length; 0.46 is the stock proportion. Triangles, diamond and text always use it.
+  const isArrowSym = k => k !== 11 && k !== 12 && k !== 13 && k !== 15;
+  const symRatio = (sb.Width || 1.6) / ((sb.Length || 3.5) * 0.46);
+  const symWidth = (len, ratio) => +(len * 0.46 * ratio).toFixed(3);
+  const pickSym = (kind, extra) => patchSym({ Kind: kind, ...extra, ...(isArrowSym(kind) ? null : { Width: symWidth(sb.Length || 3.5, 1) }) });
 
   const stop = e => e.stopPropagation();
   const pickTheme = k => e => { stop(e); setTheme(k); writeStorage('jm.theme', k); };
@@ -1059,7 +1111,6 @@ function StudioPanel() {
   const curves = st.Curves || [];
   const fillers = st.Fillers || [];
   const symbols = st.Symbols || [];
-  const junctions = st.Junctions || [];
 
   const mode = st.Mode || 0;
   const activeTab = manageOpen
@@ -1168,7 +1219,7 @@ function StudioPanel() {
   const renderSavedRegionsList = () => {
     const q = (searchQuery || '').trim().toLowerCase();
     const visible = junctions.filter(j => {
-      const nonEmpty = j.Key === st.JunctionKey || (j.Items && j.Items.length > 0) || (j.FillerCount || 0) > 0 || (j.SymbolCount || 0) > 0;
+      const nonEmpty = j.Key === st.JunctionKey || (j.CurveCount || 0) > 0 || (j.FillerCount || 0) > 0 || (j.SymbolCount || 0) > 0;
       if (!nonEmpty) return false;
       if (!q) return true;
       return String(j.DisplayName || '').toLowerCase().includes(q) || String(j.AutoName || '').toLowerCase().includes(q);
@@ -1178,7 +1229,6 @@ function StudioPanel() {
     return h('div', { key: 'jlist' },
       visible.map((j, idx) => {
         const isCurrent = j.Key === st.JunctionKey;
-        const items = j.Items || [];
         const tag = j.IsHybridCluster
           ? `${j.NodeCount || 1}口+${j.EdgeCount || 1}段`
           : j.IsRoadSegment ? `${j.EdgeCount || 1}段` : `${j.ArmCount}口`;
@@ -1197,7 +1247,7 @@ function StudioPanel() {
             }
           },
             h('span', { className: 'jm-rulecard-name' }, title),
-            h('span', { className: 'jm-pill', 'data-tone': j.IsHybridCluster ? 'amber' : (j.IsRoadSegment ? 'live' : 'mint') }, `${items.length} 项`),
+            h('span', { className: 'jm-pill', 'data-tone': j.IsHybridCluster ? 'amber' : (j.IsRoadSegment ? 'live' : 'mint') }, `${j.CurveCount || 0} 项`),
             j.FillerCount > 0 && h('span', { className: 'jm-pill', 'data-tone': 'green' }, `${j.FillerCount} 填充`),
             h('button', {
               type: 'button', className: 'jm-iconbtn', title: '重命名该路口/路段',
@@ -1219,8 +1269,8 @@ function StudioPanel() {
   if (!st.HasJunction && !manageOpen) {
     // Clean Unselected Entry Screen (no empty disabled tabs!)
     const pickFilter = st.PickTargetFilter || 0;
+    const hasRegions = (st.TotalJunctions || 0) > 0;
     bodyNodes = [
-      h('div', { key: 'sh', className: 'jm-statusline' }, st.StatusHint || '点击地图上任意路口、环岛或道路中段开始编辑（支持选定后点「+ 扩选」联合路口与相邻路段）'),
       h('div', { key: 'pf', className: 'jm-segbar' },
         [
           { id: 0, label: '智能选区' },
@@ -1232,17 +1282,21 @@ function StudioPanel() {
         }, opt.label))
       ),
       h('div', { key: 'lh', className: 'jm-listhead' },
-        h('span', null, `最近编辑的路口 / 路段 (${st.TotalJunctions || 0})`),
+        h('button', { type: 'button', className: 'jm-foldhead', 'aria-expanded': regionsOpen, onClick: () => setRegionsOpen(v => !v) },
+          h('span', null, `最近编辑的路口 / 路段 (${st.TotalJunctions || 0})`),
+          hasRegions && h('span', { className: 'jm-ctx-chev' }, regionsOpen ? CHEV_UP : CHEV_DOWN)
+        ),
         h('button', { type: 'button', className: 'jm-mini-btn', onClick: () => selectMainTab('manage') }, '存档与设置 ›')
       ),
-      h('input', {
+      hasRegions && regionsOpen && h('input', {
         key: 'sq', className: 'jm-input', style: { marginBottom: '5rem' },
         value: searchQuery,
         placeholder: '搜索路口 / 路段名称...',
         onKeyDown: stop,
         onChange: e => setSearchQuery(e.target.value)
       }),
-      renderSavedRegionsList()
+      // With nothing saved yet the list holds the "click a junction to start" note, so it is never folded then
+      (!hasRegions || regionsOpen) && renderSavedRegionsList()
     ];
   } else {
     // Pinned Compact Top Junction Context Strip
@@ -1310,7 +1364,7 @@ function StudioPanel() {
             { id: 'lines', label: `标线 (${curves.length})` },
             { id: 'fills', label: `填充 (${fillers.length})` },
             { id: 'symbols', label: `字标 (${symbols.length})` },
-            { id: 'manage', label: '骨架/存档' }
+            { id: 'manage', label: '预设/存档' }
           ].map(t => h('button', {
             key: t.id, type: 'button', role: 'tab', 'aria-selected': activeTab === t.id,
             onClick: () => selectMainTab(t.id)
@@ -1333,7 +1387,8 @@ function StudioPanel() {
       const isShutoFull = ls.Kind === 13 || ls.Kind === 14 || ls.Kind === 15 || ls.Kind === 17 || ls.Kind === 18;
       const isShoulderHatch = ls.Kind === 19;
       const isShutoBlock = ls.Kind === 13 || ls.Kind === 16;
-      const isDoubleLine = ls.Kind === 3 || ls.Kind === 4 || ls.Kind === 5 || ls.Kind === 6;
+      const isYieldBar = ls.Kind === 20 || ls.Kind === 21;
+      const isDoubleLine = ls.Kind === 3 || ls.Kind === 4 || ls.Kind === 5 || ls.Kind === 6 || isYieldBar;
       const fromPct = Math.round((st.RuleFromT != null ? st.RuleFromT : 0) * 1000) / 10;
       const toPct = Math.round((st.RuleToT != null ? st.RuleToT : 1) * 1000) / 10;
       const patchRange = (fPct, tPct) => {
@@ -1342,15 +1397,86 @@ function StudioPanel() {
         trigger('JunctionMarkings', 'setRuleRange', JSON.stringify({ FromT: +f.toFixed(4), ToT: +t.toFixed(4) }));
       };
 
+      // Every way of choosing a line kind (card or category tab) goes through here, so each kind starts at sensible sizes
+      const pickKind = kind => {
+        const p = { Kind: kind };
+        if (kind !== ls.Kind) {
+          // These kinds carry their own sizes; do not leak them into the next kind
+          if (ls.Kind === 11 || ls.Kind === 12 || ls.Kind === 20 || ls.Kind === 21) p.Width = 0.16;
+          if (ls.Kind === 20 || ls.Kind === 21) { p.DashLength = 2.0; p.GapLength = 2.0; p.DoubleGap = 0.20; }
+        }
+        const cur = { ...ls, ...p };
+        if (kind !== ls.Kind && kind === 11) p.Width = 0.40;
+        else if (kind !== ls.Kind && (kind === 20 || kind === 21)) {
+          p.Width = 0.20; p.DoubleGap = 0.20;
+          if (kind === 21) { p.DashLength = 0.60; p.GapLength = 0.30; }
+        }
+        else if (kind === 13 || kind === 16) { p.Width = 0.42; p.DashLength = 0.90; p.GapLength = 1.05; p.CrosswalkLength = 3.2; p.EndLaneWidth = 0; }
+        else if (kind === 14) { p.Width = 0.22; p.GapLength = 4.2; p.CrosswalkLength = 3.2; p.EndLaneWidth = 0; p.ArrowWidth = 0; }
+        else if (kind === 15) { p.Width = 0.18; p.CrosswalkLength = 3.2; p.EndLaneWidth = 0; }
+        else if (kind === 17) { p.Width = 0.38; p.GapLength = 1.45; p.SharkBase = 0.50; p.CrosswalkLength = 3.2; p.EndLaneWidth = 0; }
+        else if (kind === 18) { p.Width = 0.34; p.GapLength = 1.65; p.CrosswalkLength = 3.2; p.EndLaneWidth = 0; }
+        else if (kind === 19) { p.Width = 0.16; p.DashLength = 0.28; p.GapLength = 1.25; p.CrosswalkLength = 1.25; p.EndLaneWidth = 0; }
+        else if (kind === 2 || kind === 4 || kind === 5 || kind === 6) {
+          if ((cur.Width || 0.16) > 0.28) p.Width = 0.16;
+          if ((cur.DashLength || 0) < 0.95) p.DashLength = 2.0;
+          if ((cur.GapLength || 0) < 0.95) p.GapLength = 2.0;
+        }
+        else if (kind === 7) {
+          if ((cur.Width || 0.16) < 0.25) p.Width = 0.36;
+          if ((cur.DashLength || 0) < 1.2) p.DashLength = 2.0;
+          if ((cur.GapLength || 0) < 1.2) p.GapLength = 2.0;
+        }
+        else if (kind === 12 && ls.Kind !== 12) { p.Width = 0.30; p.CurbHeight = 0.25; }
+        else if (kind >= 1 && kind <= 7 && (cur.Width || 0.16) > 0.28) { p.Width = 0.16; }
+        patchLine(p);
+      };
+
       const selIdx = st.SelectedCurveId ? curves.findIndex(c => c.Id === st.SelectedCurveId) : -1;
       const hasSelCurve = selIdx >= 0 && !curves[selIdx].IsBoundary;
       const strokeN = st.SelectedStrokeCount || 0;
 
+      // Same numbers as EmitShutoChevronLane: the auto arrow follows the space between the borders
+      const arrowRoom = Math.max(0.9, (ls.CrosswalkLength || 3.2) - 2 * Math.max(0.08, Math.min(0.60, ls.Width || 0.16)));
+      const arrowAuto = 2 * Math.min(arrowRoom * 0.36, 1.12);
+      const isRumble = ls.Kind === 18;
+
       const hasFineTuneActive =
+        (ls.Kind === 14 && (ls.ArrowWidth || 0) > 0.05) ||
         Math.abs(ls.LateralOffset || 0) > 0.005 ||
         (ls.EndLaneWidth || 0) > 0.05 ||
         fromPct > 0.1 || toPct < 99.9 ||
         !!ls.FlipSide || !!st.ShowSetbackAnchors || !!st.ShowDoubleLineAnchors;
+
+      // Tuned values stay on the brush so players can keep drawing with them; say plainly what they do to the line.
+      // Corridor strokes store their real start/end as a range and never inherit the brush range, so they are no "trim".
+      const selC = hasSelCurve ? curves[selIdx] : null;
+      const trimmed = (a, b) => a > 0.001 || b < 0.999;
+      const selTrimmed = !!selC && !selC.StrokeGroupId && selC.RuleCount === 1 && trimmed(selC.FromT, selC.ToT);
+      const brushTrimmed = !selTrimmed && isDraw && !st.IsRoadSegment && (!selC || selC.RuleCount > 1) && (fromPct > 0.1 || toPct < 99.9);
+      const pct1 = v => `${Math.round(v * 1000) / 10}`;
+      const tunedOffset = Math.abs(ls.LateralOffset || 0) > 0.005;
+      const tunedTaper = (isShutoFull || isShoulderHatch) && (ls.EndLaneWidth || 0) > 0.05;
+      const renderTuneBar = () => (selTrimmed || brushTrimmed || tunedOffset || tunedTaper) && h('div', { key: 'tunebar', className: 'jm-tunebar' },
+        (selTrimmed || brushTrimmed) && h('div', { className: 'jm-tunebar-row' },
+          h('span', { className: 'jm-tunebar-txt' }, selTrimmed
+            ? `这条线只显示 ${pct1(selC.FromT)}% 到 ${pct1(selC.ToT)}% 这一段`
+            : `新画的线只会显示 ${fromPct}% 到 ${toPct}% 这一段`),
+          // Deselecting resets the brush range only; a selected line has to get its own range back
+          h('button', {
+            type: 'button',
+            onClick: () => selTrimmed ? patchRange(0, 100) : trigger('JunctionMarkings', 'selectCurve', '')
+          }, '恢复整条')
+        ),
+        tunedOffset && h('div', { className: 'jm-tunebar-item' },
+          h('span', null, '横向位置偏移'),
+          h('span', { className: 'jm-tunebar-val' }, `${ls.LateralOffset > 0 ? '+' : ''}${ls.LateralOffset.toFixed(2)} m`)
+        ),
+        tunedTaper && h('div', { className: 'jm-tunebar-item' },
+          h('span', null, '终点渐变宽度'),
+          h('span', { className: 'jm-tunebar-val' }, `${ls.EndLaneWidth.toFixed(2)} m`)
+        )
+      );
 
       const flipTitle = ls.Kind === 14 ? '反转 > 箭头方向'
         : ls.Kind === 15 ? '绘制两侧白边线'
@@ -1389,27 +1515,25 @@ function StudioPanel() {
             }, '+ 画新线')
           ),
           curves.length === 0
-            ? h('p', { className: 'jm-empty' }, '暂无标线，点击地图锚点开始绘制或一键生成骨架。')
+            ? h('p', { className: 'jm-empty' }, '暂无标线，点击地图锚点开始绘制，或到「预设/存档」一键生成。')
             : h('div', { ref: elistRef, className: 'jm-elist-scroll' },
                 (() => {
-                  const indexed = curves.map((c, idx) => ({ c, idx }));
-                  const sIdx = st.SelectedCurveId ? indexed.findIndex(x => x.c.Id === st.SelectedCurveId) : -1;
-                  const ordered = sIdx > 0 ? [indexed[sIdx], ...indexed.slice(0, sIdx), ...indexed.slice(sIdx + 1)] : indexed;
-                  return ordered.map(({ c, idx }) => {
+                  return curves.map((c, idx) => {
                     const isSel = c.Id === st.SelectedCurveId;
                     const segN = c.SegmentCount || 1;
                     const isWide = (c.Kind >= 13 && c.Kind <= 19) || c.Kind === 9 || c.Kind === 10;
-                    const dimTxt = isWide ? `${(c.CrosswalkLength || 3.2).toFixed(2)}m` : `${(c.Width || 0.16).toFixed(2)}m`;
+                    const dimTxt = isWide ? `${(c.CrosswalkLength || 3.2).toFixed(2)}m` : `${Math.max(c.Kind === 11 ? 0.25 : 0, c.Width || 0.16).toFixed(2)}m`;
                     const label = segN > 1
                       ? `#${idx + 1} 连续涂装 (${segN}段)`
                       : `#${idx + 1} ${LINE_KIND_NAMES[c.Kind] || '标线'}`;
                     return h('div', {
-                      key: c.Id, className: 'jm-erow', 'data-sel': isSel ? '1' : '0',
+                      key: c.Id, className: 'jm-erow', 'data-sel': isSel ? '1' : '0', 'data-hov': c.Id === pickHoverId ? '1' : '0',
                       onMouseEnter: () => setHover('curve', c.Id),
                       onClick: () => trigger('JunctionMarkings', 'selectCurve', c.Id)
                     },
                       h('span', { className: 'jm-edot', style: { background: colorHex(c.Color) } }),
                       h('span', { className: 'jm-ename' }, label),
+                      isSel && !c.IsBoundary && h('span', { className: 'jm-ehint' }, '按 Delete 删除线段'),
                       h('span', { className: 'jm-emeta' }, dimTxt),
                       !c.IsBoundary && h('button', {
                         type: 'button', className: 'jm-iconbtn', title: segN > 1 ? '删除整条连续涂装' : '删除此标线',
@@ -1466,7 +1590,7 @@ function StudioPanel() {
             h('button', { type: 'button', disabled: !hasSelCurve, 'aria-pressed': !!st.SelectedCurveIsStraight, onClick: () => trigger('JunctionMarkings', 'toggleCurveStraight') }, st.SelectedCurveIsStraight ? '切回曲线' : '一键拉直'),
             h('button', { type: 'button', disabled: !hasSelCurve, onClick: () => trigger('JunctionMarkings', 'splitCurveMidpoint') }, '中点加点'),
             h('button', { type: 'button', disabled: !hasSelCurve, onClick: () => trigger('JunctionMarkings', 'resetCurveHandles') }, '重置手柄'),
-            h('button', { type: 'button', disabled: !(st.CalibratedAnchorCount > 0), onClick: () => trigger('JunctionMarkings', 'resetAnchorOffsets') }, `重置锚点${st.CalibratedAnchorCount > 0 ? ` (${st.CalibratedAnchorCount})` : ''}`)
+            h('button', { type: 'button', disabled: !st.HasJunction, onClick: () => trigger('JunctionMarkings', 'resetAnchorOffsets') }, `重置锚点${st.CalibratedAnchorCount > 0 ? ` (${st.CalibratedAnchorCount})` : ''}`)
           )
         );
       }
@@ -1486,9 +1610,10 @@ function StudioPanel() {
               h('button', { type: 'button', 'aria-pressed': !!st.SelectedCurveIsStraight, onClick: () => trigger('JunctionMarkings', 'toggleCurveStraight') }, st.SelectedCurveIsStraight ? '曲线' : '拉直'),
               h('button', { type: 'button', onClick: () => trigger('JunctionMarkings', 'splitCurveMidpoint') }, '加点'),
               h('button', { type: 'button', onClick: () => trigger('JunctionMarkings', 'setMode', 2) }, '手动调整'),
-              h('button', { type: 'button', title: '取消选中当前标线', onClick: () => trigger('JunctionMarkings', 'selectCurve', '') }, '✕')
+              h('button', { type: 'button', title: '取消选中当前标线', onClick: () => trigger('JunctionMarkings', 'selectCurve', '') }, '×')
             )
           ),
+          renderTuneBar(),
           renderDoubleLineAlignBar()
         );
       }
@@ -1502,7 +1627,7 @@ function StudioPanel() {
               onClick: () => {
                 setLineCat(c.id);
                 const vis = c.items.filter(i => isSegStyle || !i.segOnly);
-                if (vis.length > 0 && !vis.some(i => i.id === ls.Kind)) patchLine({ Kind: vis[0].id });
+                if (vis.length > 0 && !vis.some(i => i.id === ls.Kind)) pickKind(vis[0].id);
               }
             }, c.label))
           ),
@@ -1515,27 +1640,7 @@ function StudioPanel() {
           h('div', { key: 'grid', className: 'jm-cardgrid' },
             catItems.map(it => h('button', {
               key: it.id, type: 'button', className: 'jm-stylecard', 'aria-pressed': ls.Kind === it.id,
-              onClick: () => {
-                const p = { Kind: it.id };
-                if (it.id === 13 || it.id === 16) { p.Width = 0.42; p.DashLength = 0.90; p.GapLength = 1.05; p.CrosswalkLength = 3.2; p.EndLaneWidth = 0; }
-                else if (it.id === 14) { p.Width = 0.22; p.GapLength = 4.2; p.CrosswalkLength = 3.2; p.EndLaneWidth = 0; }
-                else if (it.id === 15) { p.Width = 0.18; p.CrosswalkLength = 3.2; p.EndLaneWidth = 0; }
-                else if (it.id === 17) { p.Width = 0.38; p.GapLength = 1.45; p.SharkBase = 0.50; p.CrosswalkLength = 3.2; p.EndLaneWidth = 0; }
-                else if (it.id === 18) { p.Width = 0.34; p.GapLength = 1.65; p.CrosswalkLength = 3.2; p.EndLaneWidth = 0; }
-                else if (it.id === 19) { p.Width = 0.16; p.DashLength = 0.28; p.GapLength = 1.25; p.CrosswalkLength = 1.25; p.EndLaneWidth = 0; }
-                else if (it.id === 2 || it.id === 4 || it.id === 5 || it.id === 6) {
-                  if ((ls.Width || 0.16) > 0.28) p.Width = 0.16;
-                  if ((ls.DashLength || 0) < 0.95) p.DashLength = 2.0;
-                  if ((ls.GapLength || 0) < 0.95) p.GapLength = 2.0;
-                }
-                else if (it.id === 7) {
-                  if ((ls.Width || 0.16) < 0.25) p.Width = 0.36;
-                  if ((ls.DashLength || 0) < 1.2) p.DashLength = 2.0;
-                  if ((ls.GapLength || 0) < 1.2) p.GapLength = 2.0;
-                }
-                else if (it.id >= 1 && it.id <= 7 && (ls.Width || 0.16) > 0.28) { p.Width = 0.16; }
-                patchLine(p);
-              }
+              onClick: () => pickKind(it.id)
             },
               h('span', { className: 'jm-style-preview' }, linePreviewSvg(it.id, hex)),
               h('span', null, it.label)
@@ -1566,12 +1671,17 @@ function StudioPanel() {
                 })
               : h(CompactSlider, {
                   key: 'mw', label: isShutoBlock ? '彩块宽度' : '单条线宽',
-                  value: ls.Width || (isShutoBlock ? 0.42 : 0.16),
-                  min: isShutoBlock ? 0.24 : 0.08, max: 0.65, step: 0.01,
-                  homeValue: isShutoBlock ? 0.42 : 0.16,
+                  // Stop lines are never drawn thinner than 0.25 m
+                  value: Math.max(ls.Kind === 11 ? 0.25 : 0, ls.Width || (isShutoBlock ? 0.42 : 0.16)),
+                  min: isShutoBlock ? 0.24 : ls.Kind === 11 ? 0.25 : 0.08, max: 0.65, step: 0.01,
+                  homeValue: isShutoBlock ? 0.42 : ls.Kind === 12 ? 0.30 : ls.Kind === 11 ? 0.40 : isYieldBar ? 0.20 : 0.16,
                   format: v => `${v.toFixed(2)} m`,
                   onChange: v => patchLine({ Width: v })
                 }),
+          ls.Kind === 12 && h(CompactSlider, {
+            key: 'ch', label: '路缘高度', value: ls.CurbHeight || 0.12, min: 0.05, max: 1.0, step: 0.01, homeValue: 0.25,
+            format: v => `${v.toFixed(2)} m`, onChange: v => patchLine({ CurbHeight: v })
+          }),
 
           // Prominent High-Visibility Collapsible Fine-Tune Drawer!
           h('div', { key: 'adv', ref: advBoxRef, className: 'jm-adv-box' },
@@ -1603,14 +1713,18 @@ function StudioPanel() {
                   } else {
                     parts.push(`${(r.Width || 0.16).toFixed(2)}m`);
                   }
-                  if (r.Kind === 2 || r.Kind === 4 || r.Kind === 5 || r.Kind === 6 || r.Kind === 7)
+                  if (r.Kind === 2 || r.Kind === 4 || r.Kind === 5 || r.Kind === 6 || r.Kind === 7 || r.Kind === 21)
                     parts.push(`${(r.DashLength || 2).toFixed(1)}/${(r.GapLength || 2).toFixed(1)}`);
-                  else if (r.Kind === 3)
+                  else if (r.Kind === 3 || r.Kind === 20)
                     parts.push(`${(r.DoubleGap || 0.2).toFixed(2)}m`);
                   if (Math.abs(r.LateralOffset || 0) >= 0.01)
                     parts.push(`${r.LateralOffset > 0 ? '+' : ''}${r.LateralOffset.toFixed(2)}m`);
                   return parts.join(' · ');
                 };
+                // Lit chip = the sliders currently hold this template's values; the "applied" toast is often scrolled out of view
+                const sameStyle = t => !!t && t.Kind === ls.Kind && (t.Kind !== 12 || Math.abs((t.CurbHeight || 0) - (ls.CurbHeight || 0)) < 0.005) && t.Color === ls.Color && !!t.FlipSide === !!ls.FlipSide &&
+                  ['Width', 'DashLength', 'GapLength', 'DoubleGap', 'CrosswalkLength', 'EndLaneWidth', 'LateralOffset', 'ArrowWidth']
+                    .every(k => Math.abs((t[k] || 0) - (ls[k] || 0)) < 0.005);
                 const commitSaveTpl = () => {
                   trigger('JunctionMarkings', 'saveStyleTemplate', tplName);
                   setTplName('');
@@ -1643,7 +1757,7 @@ function StudioPanel() {
                   templates.length === 0
                     ? h('p', { className: 'jm-recent-empty' }, '调好标线参数后输入名称点「保存当前」，即可随时一键套用')
                     : h('div', { className: 'jm-recent-chips' },
-                        templates.map(tpl => h('div', { key: tpl.Id, className: 'jm-tpl-chip' },
+                        templates.map(tpl => h('div', { key: tpl.Id, className: 'jm-tpl-chip', 'data-on': sameStyle(tpl.Style) ? '1' : '0' },
                           h('button', {
                             type: 'button', className: 'jm-tpl-main',
                             title: formatTplTip(tpl.Style),
@@ -1705,8 +1819,10 @@ function StudioPanel() {
                 onChange: v => patchLine({ LateralOffset: Math.abs(v) < 0.005 ? 0 : +v.toFixed(2) })
               }),
               (isShutoFull || isShoulderHatch) && h(CompactSlider, {
-                label: isShutoBlock ? '彩块宽度' : '边线/条宽',
-                value: ls.Width || (isShutoBlock ? 0.42 : 0.16), min: 0.08, max: 0.65, step: 0.01, homeValue: isShutoBlock ? 0.42 : 0.16,
+                label: isShutoBlock ? '彩块宽度' : isRumble ? '震荡条粗细' : '边线/条宽',
+                // Rumble bars under 0.20 m are drawn with the 0.34 m default, so the slider must not offer them
+                value: isRumble ? (ls.Width >= 0.20 ? ls.Width : 0.34) : (ls.Width || (isShutoBlock ? 0.42 : 0.16)),
+                min: isRumble ? 0.20 : 0.08, max: isRumble ? 0.60 : 0.65, step: 0.01, homeValue: isShutoBlock ? 0.42 : isRumble ? 0.34 : 0.16,
                 format: v => `${v.toFixed(2)} m`, onChange: v => patchLine({ Width: v })
               }),
               (isShutoBlock || isShoulderHatch) && h(CompactSlider, {
@@ -1716,16 +1832,23 @@ function StudioPanel() {
                 homeValue: isShoulderHatch ? 0.28 : 0.90,
                 format: v => `${v.toFixed(2)} m`, onChange: v => patchLine({ DashLength: v })
               }),
+              ls.Kind === 14 && h(CompactSlider, {
+                label: '箭头宽度',
+                value: ls.ArrowWidth > 0.05 ? Math.min(ls.ArrowWidth, arrowRoom) : arrowAuto,
+                min: 0.60, max: arrowRoom, step: 0.05, homeValue: arrowAuto,
+                format: v => Math.abs(v - arrowAuto) < 0.02 ? '自动' : `${v.toFixed(2)} m`,
+                onChange: v => patchLine({ ArrowWidth: Math.abs(v - arrowAuto) < 0.02 ? 0 : v })
+              }),
               (ls.Kind === 13 || ls.Kind === 14 || ls.Kind === 16 || ls.Kind === 17 || ls.Kind === 18 || isShoulderHatch) && h(CompactSlider, {
-                label: ls.Kind === 14 ? '箭头间距' : '彩块/斜纹间距',
-                value: ls.GapLength || (ls.Kind === 14 ? 4.2 : isShoulderHatch ? 1.25 : 1.05),
-                min: ls.Kind === 14 ? 2.0 : 0.55, max: ls.Kind === 14 ? 9.0 : 4.00, step: ls.Kind === 14 ? 0.20 : 0.05,
-                homeValue: ls.Kind === 14 ? 4.2 : (isShoulderHatch ? 1.25 : 1.05),
+                label: ls.Kind === 14 ? '箭头间距' : isRumble ? '震荡条间距' : '彩块/斜纹间距',
+                value: ls.GapLength || (ls.Kind === 14 ? 4.2 : isRumble ? 1.65 : isShoulderHatch ? 1.25 : 1.05),
+                min: ls.Kind === 14 ? 2.0 : isRumble ? 0.85 : 0.55, max: ls.Kind === 14 ? 9.0 : 4.00, step: ls.Kind === 14 ? 0.20 : 0.05,
+                homeValue: ls.Kind === 14 ? 4.2 : isRumble ? 1.65 : (isShoulderHatch ? 1.25 : 1.05),
                 format: v => `${v.toFixed(2)} m`, onChange: v => patchLine({ GapLength: v })
               }),
-              (ls.Kind === 2 || ls.Kind === 4 || ls.Kind === 5 || ls.Kind === 6 || ls.Kind === 7) && h('div', null,
-                h(CompactSlider, { label: '虚线段长', value: ls.DashLength || 2.0, min: 0.30, max: 6.00, step: 0.10, homeValue: 2.0, format: v => `${v.toFixed(2)} m`, onChange: v => patchLine({ DashLength: v }) }),
-                h(CompactSlider, { label: '虚线间隔', value: ls.GapLength || 2.0, min: 0.30, max: 8.00, step: 0.10, homeValue: 2.0, format: v => `${v.toFixed(2)} m`, onChange: v => patchLine({ GapLength: v }) })
+              (ls.Kind === 2 || ls.Kind === 4 || ls.Kind === 5 || ls.Kind === 6 || ls.Kind === 7 || ls.Kind === 21) && h('div', null,
+                h(CompactSlider, { label: '虚线段长', value: ls.DashLength || 2.0, min: 0.30, max: 6.00, step: 0.10, homeValue: ls.Kind === 21 ? 0.6 : 2.0, format: v => `${v.toFixed(2)} m`, onChange: v => patchLine({ DashLength: v }) }),
+                h(CompactSlider, { label: '虚线间隔', value: ls.GapLength || 2.0, min: 0.30, max: 8.00, step: 0.10, homeValue: ls.Kind === 21 ? 0.3 : 2.0, format: v => `${v.toFixed(2)} m`, onChange: v => patchLine({ GapLength: v }) })
               ),
               isDoubleLine && h(CompactSlider, {
                 label: '双线内间距', value: ls.DoubleGap != null ? ls.DoubleGap : 0.20, min: 0.06, max: 0.45, step: 0.01, homeValue: 0.20,
@@ -1781,10 +1904,7 @@ function StudioPanel() {
             ? h('p', { className: 'jm-empty' }, freePoly ? '依次点选缺口各角，点回黄圈起点或右键即刻填充。' : '将鼠标移到曲线围成的封闭区域内单击即可填充。')
             : h('div', { ref: elistRef, className: 'jm-elist-scroll' },
                 (() => {
-                  const indexed = fillers.map((f, idx) => ({ f, idx }));
-                  const sIdx = st.SelectedFillerId ? indexed.findIndex(x => x.f.Id === st.SelectedFillerId) : -1;
-                  const ordered = sIdx > 0 ? [indexed[sIdx], ...indexed.slice(0, sIdx), ...indexed.slice(sIdx + 1)] : indexed;
-                  return ordered.map(({ f, idx }) => h('div', {
+                  return fillers.map((f, idx) => h('div', {
                     key: f.Id, className: 'jm-erow', 'data-sel': f.Id === st.SelectedFillerId ? '1' : '0',
                     onMouseEnter: () => setHover('filler', f.Id),
                     onClick: () => trigger('JunctionMarkings', 'selectFiller', f.Id)
@@ -1798,7 +1918,8 @@ function StudioPanel() {
                     }, TRASH_ICON)
                   ));
                 })()
-              )
+              ),
+          fillers.length > 0 && !freePoly && h('p', { className: 'jm-empty' }, '按住 Shift 点相邻的空白区域，可并入选中的填充，当作一个整体调整。')
         ),
         h('div', { key: 'fcats', className: 'jm-cattabs', role: 'tablist' },
           FILL_TYPES.map(f => h('button', {
@@ -1873,26 +1994,26 @@ function StudioPanel() {
         h('div', { key: 'scats', className: 'jm-cattabs', role: 'tablist' },
           SYMBOL_CATS.map(c => h('button', {
             key: c.id, type: 'button', role: 'tab', 'data-k': c.tone, 'aria-selected': symCat === c.id,
-            onClick: () => { setSymCat(c.id); patchSym({ Kind: c.items[0].id }); }
+            onClick: () => { setSymCat(c.id); pickSym(c.items[0].id); }
           }, c.label))
         ),
         symCat === 'text'
           ? h('div', { key: 'stbox', style: { marginBottom: '6rem' } },
               h('input', {
                 className: 'jm-input', value: sb.Text || '', placeholder: '支持中日英文字，如 止まれ / 徐行 / 合流注意 / BUS',
-                onKeyDown: stop, onChange: e => patchSym({ Kind: 12, Text: e.target.value })
+                onKeyDown: stop, onChange: e => pickSym(12, { Text: e.target.value })
               }),
               h('div', { className: 'jm-quick' },
                 ['止まれ', '徐行', '合流注意', '速度落せ', '出口', '湾岸線', 'BUS', 'STOP', 'SLOW', '停', '慢', '60'].map(w => createElement('button', {
                   key: w, type: 'button', 'aria-pressed': sb.Text === w,
-                  onClick: () => patchSym({ Kind: 12, Text: w })
+                  onClick: () => pickSym(12, { Text: w })
                 }, w))
               )
             )
           : h('div', { key: 'sgrid', className: 'jm-cardgrid' },
               cat.items.map(it => h('button', {
                 key: it.id, type: 'button', className: 'jm-stylecard', 'aria-pressed': sb.Kind === it.id,
-                onClick: () => patchSym({ Kind: it.id })
+                onClick: () => pickSym(it.id)
               },
                 h('span', { className: 'jm-style-preview' }, symPreviewSvg(it.id, hex)),
                 h('span', null, it.label)
@@ -1913,7 +2034,12 @@ function StudioPanel() {
         }),
         h(CompactSlider, {
           key: 'ssz', label: '符号 / 标字长度', value: sb.Length || 3.5, min: 1.5, max: 6.5, step: 0.25, homeValue: 3.5,
-          format: v => `${v.toFixed(1)} m`, onChange: v => patchSym({ Length: v, Width: +(v * 0.46).toFixed(2) })
+          format: v => `${v.toFixed(1)} m`, onChange: v => patchSym({ Length: v, Width: symWidth(v, isArrowSym(sb.Kind) && Math.abs(symRatio - 1) > 0.025 ? symRatio : 1) })
+        }),
+        isArrowSym(sb.Kind) && h(CompactSlider, {
+          key: 'swd', label: '箭头宽度', value: Math.round(symRatio * 20) * 5, min: 50, max: 200, step: 5, homeValue: 100,
+          format: v => Math.abs(v - 100) < 2.5 ? '自动' : `${Math.round(v)}%`,
+          onChange: v => patchSym({ Width: symWidth(sb.Length || 3.5, v / 100) })
         })
       );
     } else {
@@ -1924,26 +2050,36 @@ function StudioPanel() {
         ),
         st.HasJunction && !st.IsRoadSegment && h('button', { key: 'skel', type: 'button', className: 'jm-bigaction', onClick: () => trigger('JunctionMarkings', 'autoSkeleton') },
           svgIcon(15, h('path', { d: 'M12 3v18M3 12h18M6.5 6.5l11 11' })),
-          '一键生成标线骨架（斑马线 / 环线 / 导流岛）'
+          '一键生成标线（斑马线 / 环线 / 导流岛）'
         ),
         st.HasJunction && h('div', { key: 'macts', className: 'jm-quick' },
           h('button', { type: 'button', onClick: () => startRename('mgr:' + st.JunctionKey, st.CustomName || st.DisplayName || '') }, '改名'),
           h('button', { type: 'button', className: 'jm-danger', onClick: () => trigger('JunctionMarkings', 'clearActiveJunction') }, '清空当前区域')
         ),
         st.HasJunction && renameKey === ('mgr:' + st.JunctionKey) && renderRenameBox(st.JunctionKey, st.AutoName),
+        h('div', { key: 'decal', className: 'jm-caprow' },
+          h(CapsuleToggle, {
+            on: !!st.AcceptDecals,
+            title: '污渍贴花盖在标线上',
+            sub: st.AcceptDecals ? '未隐藏的原版线也会盖上来' : '标线不受贴花影响',
+            icon: svgIcon(15, h('path', { d: 'M4 18h16' }), h('circle', { cx: 9, cy: 11, r: 3 }), h('circle', { cx: 16, cy: 8, r: 1.8 })),
+            onToggle: () => trigger('JunctionMarkings', 'setAcceptDecals', !st.AcceptDecals)
+          })
+        ),
         h('div', { key: 'sinfo', className: 'jm-statusline' }, `共 ${st.TotalJunctions || 0} 处已配置 · ${st.SaveStatus || 'ModsData 独立外置存储（零存档污染）'}`),
         h('button', { key: 'save', type: 'button', className: 'jm-bigaction', onClick: () => trigger('JunctionMarkings', 'saveNow') }, '立即保存当前城市外置画线数据'),
         h('div', { key: 'jlh', className: 'jm-listhead' }, h('span', null, '当前路口 JSON 导入 / 导出')),
-        h('textarea', {
+        !st.HasJunction && h('p', { key: 'jneed', className: 'jm-empty' }, '先选中一个路口或路段，才能导出或导入 JSON。'),
+        st.HasJunction && h('textarea', {
           key: 'ta', className: 'jm-textarea',
-          value: importText || st.ExportedJson || '',
+          value: importText || exportedJson || '',
           onKeyDown: stop,
           onChange: e => setImportText(e.target.value),
           placeholder: '选中路口后点击下方「导出」或粘贴 JSON 配置...'
         }),
-        h('div', { key: 'jact', className: 'jm-quick' },
+        st.HasJunction && h('div', { key: 'jact', className: 'jm-quick' },
           h('button', { type: 'button', disabled: !st.HasJunction, onClick: () => { setImportText(''); trigger('JunctionMarkings', 'exportJson'); } }, '导出当前路口 JSON'),
-          h('button', { type: 'button', 'aria-pressed': true, disabled: !st.HasJunction, onClick: () => trigger('JunctionMarkings', 'importJson', importText || st.ExportedJson || '') }, '应用 JSON 到当前路口')
+          h('button', { type: 'button', 'aria-pressed': true, disabled: !st.HasJunction, onClick: () => trigger('JunctionMarkings', 'importJson', importText || exportedJson || '') }, '应用 JSON 到当前路口')
         ),
         h('div', { key: 'rlh', className: 'jm-listhead' }, h('span', null, '原版安全还原与语言')),
         h('div', { key: 'rrow', className: 'jm-quick' },
@@ -1989,7 +2125,12 @@ function StudioPanel() {
             disabled: !st.HasJunction,
             onClick: () => trigger('JunctionMarkings', 'toggleHideGuides')
           }, st.HideGuides ? EYE_OFF_ICON : EYE_ICON),
-          h('button', { type: 'button', className: 'jm-hdr-btn', title: '撤销 (Ctrl+Z)', disabled: !st.CanUndo, onClick: () => trigger('JunctionMarkings', 'undo') }, UNDO_ICON),
+          // Cohtml never shows title attributes. The wrapper keeps the tip working while the button is disabled.
+          h(Tooltip, { tooltip: 'Ctrl+Z', delayTime: 0, hideOnInteraction: false },
+            h('div', { style: { display: 'flex' } },
+              h('button', { type: 'button', className: 'jm-hdr-btn', 'aria-label': '撤销 (Ctrl+Z)', disabled: !st.CanUndo, onClick: () => trigger('JunctionMarkings', 'undo') }, UNDO_ICON)
+            )
+          ),
           h('button', { type: 'button', className: 'jm-hdr-btn', title: '重做 (Ctrl+Y)', disabled: !st.CanRedo, onClick: () => trigger('JunctionMarkings', 'redo') }, REDO_ICON),
           h('div', { className: 'jm-themeswitch', role: 'group', 'aria-label': '面板配色' },
             [['candy', '糖果'], ['vanilla', '深色']].map(([k, n]) =>
@@ -1999,7 +2140,7 @@ function StudioPanel() {
         )
       ),
       h('div', { ref: mainScrollRef, className: 'jm-main' },
-        st.Toast && h('div', { className: 'jm-toast' }, st.Toast),
+        st.Toast && (st.HasJunction || manageOpen) && h('div', { className: 'jm-toast' }, st.Toast),
         ...bodyNodes
       )
     )

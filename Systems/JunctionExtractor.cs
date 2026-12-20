@@ -1007,12 +1007,11 @@ namespace JunctionMarkings
                     IsOutgoing = bp.Out
                 });
 
-                // Emit left/right double-line sub-anchors ONLY for actual wide double-line markings (m_Width >= 0.30m)
-                // or 4+ lane opposite-direction centerlines (never on 2-lane single-yellow streets where shrinking the center dot hurts usability!).
+                // Emit left/right double-line sub-anchors for wide double-line markings and for every opposite-direction centerline,
+                // 2-lane streets included. They stay hidden until the camera is close, so the center dot keeps its normal size from afar.
                 bool hasRealDoubleMarking = sp.VanillaWidth >= 0.30f && sp.VanillaWidth <= 0.85f;
-                bool isMultiLaneOpposite = bp.IsOpposite && roadLanes.Count >= 4 && (sp.VanillaWidth <= 0.01f || sp.VanillaWidth >= 0.28f);
                 if (bp.Kind == AnchorKind.LaneDivider && seamLenXZ > 0.5f &&
-                    (hasRealDoubleMarking || isMultiLaneOpposite))
+                    (hasRealDoubleMarking || bp.IsOpposite))
                 {
                     float halfSpan = (sp.VanillaWidth >= 0.34f && sp.VanillaWidth <= 0.75f)
                         ? CubicBezier.Clamp((sp.VanillaWidth - 0.15f) * 0.5f, 0.13f, 0.26f)

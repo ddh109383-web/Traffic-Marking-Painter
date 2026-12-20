@@ -34,6 +34,7 @@ namespace JunctionMarkings.Geo
         private readonly List<Vec3> m_RawPins = new List<Vec3>();
         private readonly List<HeightPin> m_Pins = new List<HeightPin>();
         private List<int>[] m_Grid;
+        private TriPatch[] m_Arr; // m_Patches as of the last BuildIndex, so lookups can read patches by reference instead of copying them
         private float m_GridMinX, m_GridMinZ, m_CellSize = 4f;
         private int m_Cols, m_Rows;
         private float m_FallbackY;
@@ -47,6 +48,21 @@ namespace JunctionMarkings.Geo
         }
 
         public void SetFallbackY(float y) => m_FallbackY = y;
+
+        /// <summary>True when both fields were built from the same road triangles and height pins.</summary>
+        public bool HasSameShape(SurfaceField other)
+        {
+            if (other == null || m_Patches.Count != other.m_Patches.Count || m_RawPins.Count != other.m_RawPins.Count) return false;
+            for (int i = 0; i < m_Patches.Count; i++)
+            {
+                TriPatch p = m_Patches[i], q = other.m_Patches[i];
+                if (!p.A.Equals(q.A) || !p.B.Equals(q.B) || !p.C.Equals(q.C) ||
+                    p.PlaneA != q.PlaneA || p.PlaneB != q.PlaneB || p.PlaneC != q.PlaneC) return false;
+            }
+            for (int i = 0; i < m_RawPins.Count; i++)
+                if (!m_RawPins[i].Equals(other.m_RawPins[i])) return false;
+            return true;
+        }
 
         public void AddQuad(Vec3 a, Vec3 b, Vec3 c, Vec3 d, bool isFiller = false)
         {
@@ -150,11 +166,16 @@ namespace JunctionMarkings.Geo
 
             float spanX = Math.Max(1f, maxX - minX);
             float spanZ = Math.Max(1f, maxZ - minZ);
-            m_CellSize = Math.Max(2f, Math.Max(spanX, spanZ) / 32f);
+            // Cells stay at 2..4 m however long the corridor is: letting them grow with the span put ~35 patches under
+            // every sample on 1 km corridors. Only the total cell budget can make them larger.
+            m_CellSize = Math.Max(2f, Math.Min(4f, Math.Max(spanX, spanZ) / 32f));
+            const float maxCells = 262144f;
+            float cells = ((spanX + 1f) / m_CellSize + 1f) * ((spanZ + 1f) / m_CellSize + 1f);
+            if (cells > maxCells) m_CellSize *= (float)Math.Sqrt(cells / maxCells);
             m_GridMinX = minX - 0.5f;
             m_GridMinZ = minZ - 0.5f;
-            m_Cols = Math.Max(1, Math.Min(64, (int)Math.Ceiling((spanX + 1f) / m_CellSize)));
-            m_Rows = Math.Max(1, Math.Min(64, (int)Math.Ceiling((spanZ + 1f) / m_CellSize)));
+            m_Cols = Math.Max(1, (int)Math.Ceiling((spanX + 1f) / m_CellSize));
+            m_Rows = Math.Max(1, (int)Math.Ceiling((spanZ + 1f) / m_CellSize));
             m_Grid = new List<int>[m_Cols * m_Rows];
 
             for (int i = 0; i < m_Patches.Count; i++)
@@ -174,6 +195,7 @@ namespace JunctionMarkings.Geo
                     }
                 }
             }
+            m_Arr = m_Patches.ToArray();
             m_Indexed = true;
 
             // Resolve true CarLane 3D height-correction pins against the indexed base patch surface.
@@ -275,7 +297,7 @@ namespace JunctionMarkings.Geo
                 // Pass 1: find closest vertical level (preferring non-filler real road pieces over filler gores)
                 for (int i = 0; i < cell.Count; i++)
                 {
-                    TriPatch p = m_Patches[cell[i]];
+                    ref TriPatch p = ref m_Arr[cell[i]];
                     if (x < p.MinX - 1e-4f || x > p.MaxX + 1e-4f || z < p.MinZ - 1e-4f || z > p.MaxZ + 1e-4f)
                         continue;
                     if (!PointInTriCCW(x, z, p.A, p.B, p.C))
@@ -310,7 +332,7 @@ namespace JunctionMarkings.Geo
                     float deckAnchorY = bestY;
                     for (int i = 0; i < cell.Count; i++)
                     {
-                        TriPatch p = m_Patches[cell[i]];
+                        ref TriPatch p = ref m_Arr[cell[i]];
                         if (x < p.MinX - 1e-4f || x > p.MaxX + 1e-4f || z < p.MinZ - 1e-4f || z > p.MaxZ + 1e-4f)
                             continue;
                         if (!PointInTriCCW(x, z, p.A, p.B, p.C))
@@ -337,7 +359,7 @@ namespace JunctionMarkings.Geo
                     if (list == null) continue;
                     for (int i = 0; i < list.Count; i++)
                     {
-                        TriPatch p = m_Patches[list[i]];
+                        ref TriPatch p = ref m_Arr[list[i]];
                         float y = p.PlaneA * x + p.PlaneB * z + p.PlaneC;
                         if (Math.Abs(y - refY) > MaxVerticalDelta) continue;
                         float dSq = DistSqToTri(pt, p.A, p.B, p.C);
@@ -379,7 +401,7 @@ namespace JunctionMarkings.Geo
             mesh.FitSurfaceNormals();
         }
 
-        private static bool PointInTriCCW(float x, float z, Vec2 a, Vec2 b, Vec2 c)
+        private static bool PointInTriCCW(float x, float z, in Vec2 a, in Vec2 b, in Vec2 c)
         {
             const float eps = -1e-4f;
             float c1 = (b.X - a.X) * (z - a.Z) - (b.Z - a.Z) * (x - a.X);

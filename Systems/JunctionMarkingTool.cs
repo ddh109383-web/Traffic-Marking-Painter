@@ -81,6 +81,8 @@ namespace JunctionMarkings
         public bool AutoSelectedJustDrawn { get; set; } = false;
         public bool HideGuides { get; set; } = false;
         public bool PickExistingMode { get; set; } = false;
+        /// <summary>Painted curve of the active area under the cursor in pick mode; the panel lights its list row.</summary>
+        public string PickHoverCurveId { get; private set; } = "";
         public bool TrimEraseMode { get; set; } = true;
         public bool FreePolyFillMode { get; set; } = false;
         private readonly List<Vec2> m_FreePolyPts = new List<Vec2>();
@@ -232,12 +234,25 @@ namespace JunctionMarkings
             return true;
         }
 
+        private void DropMissingPendingStart(JunctionRenderSystem.JunctionEntry entry)
+        {
+            if (entry == ActiveEntry && !string.IsNullOrEmpty(m_PendingStartAnchorId) && entry.Workspace.FindAnchor(m_PendingStartAnchorId) == null)
+                m_PendingStartAnchorId = null;
+        }
+
+        /// <summary>Reads the road again, then drops manual anchor moves and leftover points. True when there was anything to drop.</summary>
         public bool ResetAllAnchorOffsets()
         {
             var entry = ActiveEntry;
-            if (entry == null || entry.Workspace.AnchorOffsets.Count == 0) return false;
+            if (entry == null) return false;
+            JunctionRenderSystem.Instance.RefreshGeometry(entry, keepLayout: false);
+            DropMissingPendingStart(entry);
+            UiRevision++;
+            if (entry.Workspace.AnchorOffsets.Count == 0 && entry.Workspace.CountUnusedPoints() == 0) return false;
             PushUndo(entry);
             entry.Workspace.ResetAnchorOffsets();
+            entry.Workspace.RemoveUnusedPoints();
+            DropMissingPendingStart(entry);
             entry.Workspace.RebuildCurveGeometries();
             JunctionRenderSystem.Instance.MarkDirty(entry.Key);
             UiRevision++;
@@ -253,6 +268,7 @@ namespace JunctionMarkings
         private Entity m_CorridorLastEndEdge;
         public readonly List<string> SelectedStrokeCurveIds = new List<string>();
         private int m_DraggingHandle; // 0=none, 1=handle B, 2=handle C, 3=belly pull, 4=start anchor, 5=end anchor, 6=free anchor
+        internal bool IsDraggingHandle => m_DraggingHandle != 0 && m_ToolSystem.activeTool == this;
         private float m_DragBellyT = 0.5f;
         private Vec2 m_DragStartCursor;
         private Vec2 m_DragInitStartOffset;
@@ -365,6 +381,7 @@ namespace JunctionMarkings
             if (string.IsNullOrEmpty(key) || JunctionRenderSystem.Instance == null) return;
             if (!JunctionRenderSystem.Instance.Entries.TryGetValue(key, out var entry)) return;
             ActiveKey = key;
+            JunctionRenderSystem.Instance.RequestRoadCheck(entry, 1);
             SelectedCurveId = "";
             SelectedRuleId = "";
             SelectedStrokeCurveIds.Clear();
@@ -475,12 +492,13 @@ namespace JunctionMarkings
             if (!string.IsNullOrEmpty(target.StrokeGroupId))
             {
                 string gid = target.StrokeGroupId;
-                entry.Workspace.Curves.RemoveAll(c => !c.IsBoundary && c.StrokeGroupId == gid);
+                entry.Workspace.RemoveCurves(c => c.StrokeGroupId == gid);
             }
             else
             {
-                entry.Workspace.Curves.Remove(target);
+                entry.Workspace.RemoveCurves(c => c == target);
             }
+            DropMissingPendingStart(entry);
 
             if (ActiveKey == key && (SelectedCurveId == curveId || SelectedStrokeCurveIds.Contains(curveId)))
             {
@@ -616,6 +634,7 @@ namespace JunctionMarkings
             applyAction.shouldBeEnabled = false;
             secondaryApplyAction.shouldBeEnabled = false;
             m_HasLastCursor = false;
+            PickHoverCurveId = "";
             DeselectJunction();
             base.OnStopRunning();
         }
@@ -632,6 +651,7 @@ namespace JunctionMarkings
         [Preserve]
         protected override JobHandle OnUpdate(JobHandle inputDeps)
         {
+            PickHoverCurveId = "";
             // Keyboard shortcuts: Ctrl+Z / Ctrl+Y undo/redo, [ ] rotate symbol/hatch angle
             HandleHotkeys();
 
@@ -733,7 +753,8 @@ namespace JunctionMarkings
                     {
                         PushUndo(entry);
                         var doomed = new HashSet<string>(SelectedStrokeCurveIds);
-                        entry.Workspace.Curves.RemoveAll(c => !c.IsBoundary && doomed.Contains(c.Id));
+                        entry.Workspace.RemoveCurves(c => doomed.Contains(c.Id));
+                        DropMissingPendingStart(entry);
                         SelectedCurveId = "";
                         SelectedRuleId = "";
                         SelectedStrokeCurveIds.Clear();
@@ -748,7 +769,8 @@ namespace JunctionMarkings
                         if (c != null && !c.IsBoundary)
                         {
                             PushUndo(entry);
-                            entry.Workspace.Curves.Remove(c);
+                            entry.Workspace.RemoveCurves(x => x == c);
+                            DropMissingPendingStart(entry);
                             SelectedCurveId = "";
                             SelectedRuleId = "";
                             SelectedStrokeCurveIds.Clear();
@@ -1059,6 +1081,7 @@ namespace JunctionMarkings
                             JunctionRenderSystem.Instance.RemoveEntry(prevEntry.Key);
                         }
                         ActiveKey = entry.Key;
+                        JunctionRenderSystem.Instance.RequestRoadCheck(entry, 1);
                         SelectedCurveId = "";
                         SelectedRuleId = "";
                         SelectedFillerId = "";
@@ -1149,6 +1172,7 @@ namespace JunctionMarkings
                 if (entry != null)
                 {
                     ActiveKey = entry.Key;
+                    JunctionRenderSystem.Instance.RequestRoadCheck(entry, 1);
                     SelectedCurveId = "";
                     SelectedRuleId = "";
                     SelectedFillerId = "";
@@ -1341,6 +1365,12 @@ namespace JunctionMarkings
                     CubicBezier preview = (shift || sameArmMouth)
                         ? CubicBezier.Straight(startA.Position, targetPos)
                         : ws.ConnectAnchors(startA.Position, d0, targetPos, d1, 1f, 1f, out previewSource);
+                    if (ActiveRuleFromT > 0.001f || ActiveRuleToT < 0.999f)
+                    {
+                        // The brush still carries a trim range: show the whole connection faintly and only the painted part in full
+                        DrawBezierOverlay(overlay, entry.Surface, preview, new Color(0.22f, 1.0f, 0.52f, 0.22f), Math.Max(0.035f, 0.10f * zs));
+                        preview = preview.SubCurve(ActiveRuleFromT, ActiveRuleToT);
+                    }
                     DrawStyledPreviewOverlay(overlay, entry.Surface, preview, ActiveLineStyle, 0f, 0f, 1f, direct3D: false);
                 }
             }
@@ -1841,6 +1871,7 @@ namespace JunctionMarkings
 
             if (bestCurve != null && bestEntry != null)
             {
+                if (bestEntry.Key == ActiveKey) PickHoverCurveId = bestCurve.Id;
                 var hlCol = new Color(1.0f, 0.85f, 0.18f, 0.98f);
                 string gid = bestCurve.StrokeGroupId;
                 int segCount = 0;
@@ -1857,8 +1888,8 @@ namespace JunctionMarkings
                 LineStyle bestSt = bestRule?.Style ?? JunctionWorkspace.ResolvePrimaryRule(bestCurve, null)?.Style;
                 string kindLabel = bestSt != null ? LineKindLabel(bestSt.Kind) : "标线";
                 StatusHint = segCount > 1
-                    ? $"检测到连续标线组（{segCount} 段）— 左键直接选中编辑或按 Delete 删除（右键退出点选）"
-                    : $"检测到已画标线 ({kindLabel}) — 左键直接选中编辑或按 Delete 删除（右键退出点选）";
+                    ? $"检测到连续标线组（{segCount} 段）— 左键选中后可编辑，再按 Delete 删除（右键退出点选）"
+                    : $"检测到已画标线 ({kindLabel}) — 左键选中后可编辑，再按 Delete 删除（右键退出点选）";
 
                 if (click)
                 {
@@ -2902,36 +2933,39 @@ namespace JunctionMarkings
                 return;
             }
 
+            AreaFiller hoveredExisting = ws.Fillers.Find(f => PlanarTopology.CoversFace(f, face));
+            bool shift = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
+
+            // Shift over an empty neighbour of the selected filler joins it to that filler
+            AreaFiller mergeInto = shift && hoveredExisting == null && !string.IsNullOrEmpty(SelectedFillerId)
+                ? ws.Fillers.Find(f => f.Id == SelectedFillerId && f.BoundaryArcs.Count > 0)
+                : null;
+            EnclosedFace region = mergeInto != null ? PlanarTopology.PickFillerFace(mergeInto, entry.Faces, face) : null;
+            if (region == null)
+            {
+                mergeInto = null;
+                region = (hoveredExisting != null && hoveredExisting.ExtraSeeds.Count > 0 ? PlanarTopology.PickFillerFace(hoveredExisting, entry.Faces) : null) ?? face;
+            }
+
             // Highlight exact curved polygon outline!
             var col = new Color(0.20f, 1.0f, 0.55f, 0.95f);
-            for (int i = 0; i < face.Polygon.Count; i++)
+            for (int i = 0; i < region.Polygon.Count; i++)
             {
-                Vec2 a = face.Polygon[i];
-                Vec2 b = face.Polygon[(i + 1) % face.Polygon.Count];
+                Vec2 a = region.Polygon[i];
+                Vec2 b = region.Polygon[(i + 1) % region.Polygon.Count];
                 float ya = entry.Surface != null ? entry.Surface.SampleY(a.X, a.Z, ws.Center.Y) : ws.Center.Y;
                 float yb = entry.Surface != null ? entry.Surface.SampleY(b.X, b.Z, ws.Center.Y) : ws.Center.Y;
                 overlay.DrawLine(col, new Line3.Segment(new float3(a.X, ya + 0.04f, a.Z), new float3(b.X, yb + 0.04f, b.Z)), 0.18f);
             }
 
-            AreaFiller hoveredExisting = null;
-            for (int i = 0; i < ws.Fillers.Count; i++)
-            {
-                if (PlanarTopology.PointInPolygon(face.Polygon, ws.Fillers[i].SeedPoint))
-                {
-                    hoveredExisting = ws.Fillers[i];
-                    break;
-                }
-            }
-
-            bool shiftOverwrite = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
             StatusHint = hoveredExisting != null
                 ? $"已有填充区（{FillerKindLabel(hoveredExisting.Kind)} · {hoveredExisting.AngleDeg:0}°）— 左键选中并载入参数（Shift+左键用当前画笔覆盖）"
-                : $"检测到闭合弧边区域（面积 {face.Area:0.0} m²，{face.Arcs.Count} 段弧边）— 左键填充 {FillerKindLabel(ActiveFillerKind)}（[ / ] 调角度 {ActiveFillerAngleDeg:0}°）";
+                : $"检测到闭合弧边区域（面积 {region.Area:0.0} m²，{region.Arcs.Count} 段弧边）— 左键填充 {FillerKindLabel(ActiveFillerKind)}（[ / ] 调角度 {ActiveFillerAngleDeg:0}°）";
 
             if (!click) return;
 
             // Clicking an already-filled face selects it and loads its parameters into the panel without overwriting it (Shift+Click to stamp/overwrite)
-            if (hoveredExisting != null && !shiftOverwrite)
+            if (hoveredExisting != null && !shift)
             {
                 SelectFiller(hoveredExisting.Id);
                 StatusHint = $"已选中该填充区（{FillerKindLabel(hoveredExisting.Kind)} · {hoveredExisting.AngleDeg:0}°），可在左侧面板微调参数";
@@ -2939,7 +2973,15 @@ namespace JunctionMarkings
             }
 
             PushUndo(entry);
-            AreaFiller filler = hoveredExisting ?? new AreaFiller { Id = NextId(ws, "fill") };
+            if (mergeInto != null)
+            {
+                mergeInto.ExtraSeeds.Add(face.Centroid);
+                SetFillerOutline(mergeInto, region);
+                JunctionRenderSystem.Instance.MarkDirty(entry.Key);
+                UiRevision++;
+                return;
+            }
+            AreaFiller filler = hoveredExisting ?? new AreaFiller { Id = NextId(ws, "fill"), SeedPoint = face.Centroid };
             filler.Kind = ActiveFillerKind;
             filler.Color = ActiveFillerColor;
             filler.BorderColor = ActiveFillerBorderColor;
@@ -2950,16 +2992,25 @@ namespace JunctionMarkings
             filler.AngleDeg = ActiveFillerAngleDeg;
             filler.HeightOffset = ActiveFillerHeightOffset;
             filler.Layer = ActiveFillerKind == FillerKind.Solid && ActiveFillerColor != MarkingColor.White ? 0 : 1;
-            filler.SeedPoint = face.Centroid;
-            filler.BoundaryArcs.Clear();
-            filler.BoundaryArcs.AddRange(face.Arcs);
-            filler.FallbackPolygon.Clear();
-            filler.FallbackPolygon.AddRange(face.Polygon);
+            if (region == face)
+            {
+                filler.SeedPoint = face.Centroid;
+                filler.ExtraSeeds.Clear();
+            }
+            SetFillerOutline(filler, region);
 
             if (hoveredExisting == null) ws.Fillers.Add(filler);
             SelectedFillerId = filler.Id;
             JunctionRenderSystem.Instance.MarkDirty(entry.Key);
             UiRevision++;
+        }
+
+        private static void SetFillerOutline(AreaFiller filler, EnclosedFace region)
+        {
+            filler.BoundaryArcs.Clear();
+            filler.BoundaryArcs.AddRange(region.Arcs);
+            filler.FallbackPolygon.Clear();
+            filler.FallbackPolygon.AddRange(region.Polygon);
         }
 
         // -------------------- Mode 5: Curve-Aligned Arrows & TrueType Text --------------------
@@ -3611,15 +3662,14 @@ namespace JunctionMarkings
                     sel.StartAnchorId == a.ParentAnchorId || sel.EndAnchorId == a.ParentAnchorId))
                     return true;
             }
-            if (m_HasLastCursor && Vec2.Distance(m_LastCursorXZ, a.Position.XZ) <= 1.25f)
+            if (!hasCam)
+                return m_HasLastCursor && Vec2.Distance(m_LastCursorXZ, a.Position.XZ) <= 1.25f;
+            float dx = a.Position.X - camPos.x, dy = a.Position.Y - camPos.y, dz = a.Position.Z - camPos.z;
+            float d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 <= 16f * 16f)
                 return true;
-            if (hasCam)
-            {
-                float dx = a.Position.X - camPos.x, dy = a.Position.Y - camPos.y, dz = a.Position.Z - camPos.z;
-                if (dx * dx + dy * dy + dz * dz <= 16f * 16f)
-                    return true;
-            }
-            return false;
+            // Hovering reveals them only at close range: from afar the shrunken center ring would be hard to hit
+            return d2 <= 40f * 40f && m_HasLastCursor && Vec2.Distance(m_LastCursorXZ, a.Position.XZ) <= 1.25f;
         }
 
         private bool HasVisibleDoubleLineSub(JunctionWorkspace ws, string parentAnchorId)
@@ -3691,7 +3741,7 @@ namespace JunctionMarkings
                 case LineStyleKind.DashedSolid: return "虚实线";
                 case LineStyleKind.ThickDashed: return "粗虚线";
                 case LineStyleKind.SharkTeeth: return "鲨鱼齿";
-                case LineStyleKind.Crosswalk: return "斑马线";
+                case LineStyleKind.Crosswalk: return "人行横道";
                 case LineStyleKind.BikeCrossing: return "非机动横道";
                 case LineStyleKind.StopLine: return "停止线";
                 case LineStyleKind.RaisedCurb3D: return "3D 矮路缘";
@@ -3702,6 +3752,8 @@ namespace JunctionMarkings
                 case LineStyleKind.SpeedReductionTeeth: return "纵向减速锯齿";
                 case LineStyleKind.RumbleStripBars: return "横向震荡条";
                 case LineStyleKind.ShutoShoulderHatch: return "斜纹路肩带";
+                case LineStyleKind.StopYield: return "停车让行线";
+                case LineStyleKind.SlowYield: return "减速让行线";
                 default: return "标线";
             }
         }

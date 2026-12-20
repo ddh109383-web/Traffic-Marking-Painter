@@ -39,7 +39,6 @@ namespace JunctionMarkings
         private List<Entity> m_StrippedLanes;
         private EntityQuery m_AllRoadNodes;
         private EntityQuery m_AllRoadEdges;
-        private GameManager.EventGameSaveLoad m_OnSaveEvent;
 
         public string LastStatus { get; private set; } = "";
 
@@ -58,15 +57,11 @@ namespace JunctionMarkings
                 All = new[] { ComponentType.ReadOnly<Edge>(), ComponentType.ReadOnly<Curve>(), ComponentType.ReadOnly<EdgeGeometry>(), ComponentType.ReadOnly<Road>() },
                 None = new[] { ComponentType.ReadOnly<Deleted>(), ComponentType.ReadOnly<Game.Tools.Temp>() }
             });
-            m_OnSaveEvent = HandleGameSaveLoad;
-            GameManager.instance.onGameSaveLoad += m_OnSaveEvent;
         }
 
         [Preserve]
         protected override void OnDestroy()
         {
-            if (GameManager.instance != null && m_OnSaveEvent != null)
-                GameManager.instance.onGameSaveLoad -= m_OnSaveEvent;
             if (Instance == this) Instance = null;
             base.OnDestroy();
         }
@@ -115,10 +110,15 @@ namespace JunctionMarkings
             }
         }
 
-        private void HandleGameSaveLoad(string saveName, string previewUri, bool start, bool success)
+        /// <summary>
+        /// A new game has no save to read the city ID from, so take the session ID the game is about to write into the save
+        /// (SaveInfo.sessionGuid). That is the same ID ReadCurrentSaveIds finds when this city is loaded again.
+        /// </summary>
+        private void EnsureCityId()
         {
-            if (start || !success) return;
-            SaveCurrentCity();
+            if (!string.IsNullOrEmpty(m_CityId)) return;
+            Guid session = Game.PSI.Telemetry.GetCurrentSession();
+            if (session != Guid.Empty) m_CityId = session.ToString();
         }
 
         internal void OnBeforeSerialize()
@@ -130,7 +130,9 @@ namespace JunctionMarkings
         {
             VanillaClearSystem.Instance?.RestoreAfterSave(m_StrippedLanes);
             m_StrippedLanes = null;
-            SaveCurrentCity();
+            // The only automatic write per game save; GameManager.onGameSaveLoad would repeat it about a second later
+            if (GameManager.instance.gameMode == GameMode.Game)
+                SaveCurrentCity();
         }
 
         [Preserve]
@@ -150,6 +152,7 @@ namespace JunctionMarkings
             if (render == null) return;
             try
             {
+                EnsureCityId();
                 string cityFolder = string.IsNullOrEmpty(m_CityId) ? "default_city" : Sanitize(m_CityId);
                 string fileName = (string.IsNullOrEmpty(m_SaveId) ? "latest" : Sanitize(m_SaveId)) + ".json";
                 string dir = Path.Combine(SavesRoot, cityFolder);
@@ -518,6 +521,7 @@ namespace JunctionMarkings
             {
                 var info = new FileInfo(path);
                 if (info.Length < 40) return false;
+                if (StartsWithSavedJunction(path)) return true;
                 var parsed = JsonConvert.DeserializeObject<SaveBundleDto>(File.ReadAllText(path));
                 return parsed?.Junctions != null && parsed.Junctions.Count > 0;
             }
@@ -526,6 +530,21 @@ namespace JunctionMarkings
                 // If an existing file cannot even be parsed, treat it as precious data so we never overwrite it blindly!
                 return true;
             }
+        }
+
+        /// <summary>Stops at the first element of the top-level "Junctions" array instead of parsing a multi-megabyte file.</summary>
+        private static bool StartsWithSavedJunction(string path)
+        {
+            using (var reader = new JsonTextReader(new StreamReader(path)))
+            {
+                while (reader.Read())
+                {
+                    if (reader.Depth == 1 && reader.TokenType == JsonToken.PropertyName && (string)reader.Value == "Junctions")
+                        return reader.Read() && reader.TokenType == JsonToken.StartArray &&
+                               reader.Read() && reader.TokenType != JsonToken.EndArray;
+                }
+            }
+            return false;
         }
 
         private static void WriteFileAtomicWithBackup(string targetPath, string content)

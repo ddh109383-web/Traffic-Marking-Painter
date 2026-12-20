@@ -22,10 +22,15 @@ namespace JunctionMarkings
     {
         private ValueBinding<string> m_State;
         private ValueBinding<string> m_Strings;
+        private ValueBinding<string> m_Areas;     // list of all areas in the city; separate from state so that editing one area does not resend it
+        private ValueBinding<string> m_Exported;  // can be long, changes only on export
+        private ValueBinding<string> m_PickHover; // separate from state: it changes with the mouse
         private NameSystem m_NameSystem;
         private string m_LastJson = "";
-        private string m_ExportedJson = "";
+        private string m_LastAreasJson = "";
+        private bool m_PublishPending;
         private string m_Toast = "";
+        private bool m_WasEditing, m_WasActive;
         private int m_SeenToolRev = -1;
         private int m_SeenRenderRev = -1;
         private const string kWelcomeVersion = "0.3.0";
@@ -47,6 +52,7 @@ namespace JunctionMarkings
                     if (dto != null)
                     {
                         m_SeenWelcomeVersion = dto.SeenWelcomeVersion ?? "";
+                        MarkingMaterials.SetAcceptDecals(dto.AcceptDecals);
                         m_StyleTemplates.Clear();
                         if (dto.StyleTemplates != null)
                         {
@@ -78,6 +84,7 @@ namespace JunctionMarkings
                 var dto = new UiPrefsDto
                 {
                     SeenWelcomeVersion = m_SeenWelcomeVersion,
+                    AcceptDecals = MarkingMaterials.AcceptDecals,
                     StyleTemplates = new List<SavedStyleTemplate>(m_StyleTemplates)
                 };
                 string tmp = path + ".tmp";
@@ -95,16 +102,22 @@ namespace JunctionMarkings
             m_NameSystem = World.GetOrCreateSystemManaged<NameSystem>();
             m_State = new ValueBinding<string>("JunctionMarkings", "state", "{}");
             AddBinding(m_State);
+            m_Areas = new ValueBinding<string>("JunctionMarkings", "areas", "[]");
+            AddBinding(m_Areas);
+            m_Exported = new ValueBinding<string>("JunctionMarkings", "exported", "");
+            AddBinding(m_Exported);
             L.Refresh(true);
             LoadUiPrefs();
             m_Strings = new ValueBinding<string>("JunctionMarkings", "strings", L.UiJson());
             AddBinding(m_Strings);
+            m_PickHover = new ValueBinding<string>("JunctionMarkings", "pickHover", "");
+            AddBinding(m_PickHover);
 
             AddBinding(new TriggerBinding("JunctionMarkings", "dismissWelcome", () =>
             {
                 m_SeenWelcomeVersion = kWelcomeVersion;
                 SaveUiPrefs();
-                PublishNow();
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding<string>("JunctionMarkings", "saveStyleTemplate", name =>
@@ -117,7 +130,7 @@ namespace JunctionMarkings
                     SaveUiPrefs();
                     m_Toast = updated ? $"已更新模板「{saved.Name}」" : $"已保存模板「{saved.Name}」";
                 }
-                PublishNow();
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding<string>("JunctionMarkings", "applyStyleTemplate", id =>
@@ -155,7 +168,7 @@ namespace JunctionMarkings
                     }
                 }
                 m_Toast = $"已套用模板「{tpl.Name}」";
-                PublishNow();
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding<string>("JunctionMarkings", "renameStyleTemplate", json =>
@@ -167,7 +180,7 @@ namespace JunctionMarkings
                     {
                         SaveUiPrefs();
                         m_Toast = $"模板已重命名为「{req.Name.Trim()}」";
-                        PublishNow();
+                        RequestPublish();
                     }
                 }
                 catch { }
@@ -179,7 +192,7 @@ namespace JunctionMarkings
                 {
                     SaveUiPrefs();
                     m_Toast = string.IsNullOrEmpty(removedName) ? "已删除标线模板" : $"已删除模板「{removedName}」";
-                    PublishNow();
+                    RequestPublish();
                 }
             }));
 
@@ -192,7 +205,7 @@ namespace JunctionMarkings
                     L.OpenFolder();
                     m_Toast = "已导出翻译模板并打开语言文件夹";
                 }
-                PublishNow();
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding("JunctionMarkings", "openLangFolder", () =>
@@ -201,7 +214,7 @@ namespace JunctionMarkings
                 if (L.Refresh(true))
                     m_Strings.Update(L.UiJson());
                 m_Toast = "已打开语言文件夹并重新加载";
-                PublishNow();
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding("JunctionMarkings", "toggleTool", () =>
@@ -210,7 +223,7 @@ namespace JunctionMarkings
                 if (tool == null) return;
                 if (tool.IsActive) tool.CloseTool();
                 else tool.OpenTool();
-                PublishNow();
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding<int>("JunctionMarkings", "setMode", mode =>
@@ -223,19 +236,19 @@ namespace JunctionMarkings
                     if (next == EditMode.ConnectLine && tool.ActiveLineStyle.Kind == LineStyleKind.None)
                         tool.ActiveLineStyle.Kind = LineStyleKind.Solid;
                 }
-                PublishNow();
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding("JunctionMarkings", "deselectJunction", () =>
             {
                 JunctionMarkingTool.Instance?.DeselectJunction();
-                PublishNow();
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding<string>("JunctionMarkings", "selectJunction", key =>
             {
                 JunctionMarkingTool.Instance?.SelectJunctionByKey(key);
-                PublishNow();
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding<string>("JunctionMarkings", "renameJunction", json =>
@@ -251,7 +264,7 @@ namespace JunctionMarkings
                     je.Workspace.CustomName = clean;
                     render.TouchEntry(je);
                     m_Toast = string.IsNullOrEmpty(clean) ? "已恢复自动路名" : $"已重命名为「{clean}」";
-                    PublishNow();
+                    RequestPublish();
                 }
                 catch { }
             }));
@@ -259,13 +272,13 @@ namespace JunctionMarkings
             AddBinding(new TriggerBinding<string>("JunctionMarkings", "selectCurve", id =>
             {
                 JunctionMarkingTool.Instance?.SelectCurve(id);
-                PublishNow();
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding<string>("JunctionMarkings", "selectFiller", id =>
             {
                 JunctionMarkingTool.Instance?.SelectFiller(id);
-                PublishNow();
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding<bool>("JunctionMarkings", "setBendLockTangent", locked =>
@@ -273,7 +286,7 @@ namespace JunctionMarkings
                 var tool = JunctionMarkingTool.Instance;
                 if (tool == null) return;
                 tool.BendLockTangent = locked;
-                PublishNow();
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding<bool>("JunctionMarkings", "setBendDetachEndpoint", detach =>
@@ -281,7 +294,7 @@ namespace JunctionMarkings
                 var tool = JunctionMarkingTool.Instance;
                 if (tool == null) return;
                 tool.BendDetachEndpoint = detach;
-                PublishNow();
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding<bool>("JunctionMarkings", "setShowSetbackAnchors", show =>
@@ -289,7 +302,16 @@ namespace JunctionMarkings
                 var tool = JunctionMarkingTool.Instance;
                 if (tool == null) return;
                 tool.ShowSetbackAnchors = show;
-                PublishNow();
+                RequestPublish();
+            }));
+
+            AddBinding(new TriggerBinding<bool>("JunctionMarkings", "setAcceptDecals", accept =>
+            {
+                if (JunctionRenderSystem.Instance != null) JunctionRenderSystem.Instance.SetAcceptDecals(accept);
+                else MarkingMaterials.SetAcceptDecals(accept);
+                SaveUiPrefs();
+                m_Toast = accept ? "污渍贴花现在会盖在标线上；未隐藏的原版线也会盖上来" : "标线已恢复为不受贴花影响";
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding<bool>("JunctionMarkings", "setShowDoubleLineAnchors", show =>
@@ -298,7 +320,7 @@ namespace JunctionMarkings
                 if (tool == null) return;
                 tool.ShowDoubleLineAnchors = show;
                 m_Toast = show ? "已开启双黄线左右锚点常显" : "双黄线左右锚点已设为拉近/靠近自动显现";
-                PublishNow();
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding<string>("JunctionMarkings", "setHoverItem", json =>
@@ -333,7 +355,7 @@ namespace JunctionMarkings
                                 ? "已将当前标线端点贴齐右侧黄线"
                                 : "已将当前标线端点对齐双线中心";
                     }
-                    PublishNow();
+                    RequestPublish();
                 }
                 catch { }
             }));
@@ -343,7 +365,7 @@ namespace JunctionMarkings
                 var tool = JunctionMarkingTool.Instance;
                 if (tool == null) return;
                 tool.PickTargetFilter = filter < 0 ? 0 : (filter > 2 ? 2 : filter);
-                PublishNow();
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding("JunctionMarkings", "toggleHideGuides", () =>
@@ -352,7 +374,7 @@ namespace JunctionMarkings
                 if (tool == null) return;
                 tool.HideGuides = !tool.HideGuides;
                 m_Toast = tool.HideGuides ? "纯画线预览已开启（所有辅助点线已隐藏，快捷键 H）" : "已恢复显示锚点与辅助线";
-                PublishNow();
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding<bool>("JunctionMarkings", "setPickExistingMode", on =>
@@ -361,7 +383,7 @@ namespace JunctionMarkings
                 if (tool == null) return;
                 tool.PickExistingMode = on;
                 m_Toast = on ? "已开启路面点选：直接单击路面上的任意标线即可选中修改或删除" : "已切回画线模式";
-                PublishNow();
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding<bool>("JunctionMarkings", "setTrimEraseMode", erase =>
@@ -372,7 +394,7 @@ namespace JunctionMarkings
                 m_Toast = erase
                     ? "已切换至 CAD 剪切删除 (TRIM)：左键切断红亮线段，Shift+左键自由打断"
                     : "已切换至交点分段换线：左键可将两交点间子段改为指定线型";
-                PublishNow();
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding<bool>("JunctionMarkings", "setFreePolyFillMode", on =>
@@ -384,7 +406,7 @@ namespace JunctionMarkings
                 m_Toast = on
                     ? "自由多边形填充已开启：依次点选缺口三角形各角，点回起点或右键立即填充"
                     : "已切回自动识别闭合区模式";
-                PublishNow();
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding("JunctionMarkings", "commitFreePolyFill", () =>
@@ -392,19 +414,19 @@ namespace JunctionMarkings
                 var tool = JunctionMarkingTool.Instance;
                 if (tool != null && tool.CommitFreePolyFiller())
                     m_Toast = "已完成自由多边形导流填充";
-                PublishNow();
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding("JunctionMarkings", "popFreePolyPoint", () =>
             {
                 JunctionMarkingTool.Instance?.PopFreePolyPoint();
-                PublishNow();
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding("JunctionMarkings", "clearFreePolyFill", () =>
             {
                 JunctionMarkingTool.Instance?.ClearFreePolyPoints();
-                PublishNow();
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding<string>("JunctionMarkings", "selectJunctionCurve", json =>
@@ -416,7 +438,7 @@ namespace JunctionMarkings
                     var req = JsonConvert.DeserializeObject<JunctionCurveRefDto>(json);
                     if (req != null)
                         tool.SelectJunctionAndCurve(req.Key, req.CurveId);
-                    PublishNow();
+                    RequestPublish();
                 }
                 catch { }
             }));
@@ -430,7 +452,7 @@ namespace JunctionMarkings
                     var req = JsonConvert.DeserializeObject<JunctionCurveRefDto>(json);
                     if (req != null && tool.DeleteCurveOrStroke(req.Key, req.CurveId))
                         m_Toast = "已删除该标线/连续涂装组";
-                    PublishNow();
+                    RequestPublish();
                 }
                 catch { }
             }));
@@ -447,7 +469,7 @@ namespace JunctionMarkings
                     if (tool.ActiveKey != req.Key) tool.SelectJunctionByKey(req.Key);
                     tool.SetMode(EditMode.FillFace);
                     tool.SelectFiller(req.CurveId);
-                    PublishNow();
+                    RequestPublish();
                 }
                 catch { }
             }));
@@ -470,7 +492,7 @@ namespace JunctionMarkings
                         render.MarkDirty(req.Key);
                         m_Toast = "已删除该导流填充区";
                     }
-                    PublishNow();
+                    RequestPublish();
                 }
                 catch { }
             }));
@@ -493,7 +515,7 @@ namespace JunctionMarkings
                         render.MarkDirty(req.Key);
                         m_Toast = "已删除该箭头/文字";
                     }
-                    PublishNow();
+                    RequestPublish();
                 }
                 catch { }
             }));
@@ -507,7 +529,7 @@ namespace JunctionMarkings
                     var req = JsonConvert.DeserializeObject<RuleRangeDto>(json);
                     if (req != null)
                         tool.SetRuleRange(req.FromT, req.ToT);
-                    PublishNow();
+                    RequestPublish();
                 }
                 catch { }
             }));
@@ -518,7 +540,7 @@ namespace JunctionMarkings
                 if (tool == null) return;
                 int count = tool.PaintAllLanesWithActiveStyle();
                 m_Toast = count > 0 ? $"已一键涂装全部 {count} 条车道" : "当前选区无可涂装车道";
-                PublishNow();
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding<string>("JunctionMarkings", "applyShutoPreset", presetId =>
@@ -528,6 +550,7 @@ namespace JunctionMarkings
                 var s = tool.ActiveLineStyle.Clone();
                 s.EndLaneWidth = 0f;
                 s.LateralOffset = 0f;
+                s.ArrowWidth = 0f;
                 switch (presetId)
                 {
                     case "wangan_blue":
@@ -582,35 +605,35 @@ namespace JunctionMarkings
                 }
                 if (tool.ActiveEntry != null && tool.Mode == EditMode.PickJunction)
                     tool.SetMode(EditMode.ConnectLine);
-                PublishNow();
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding("JunctionMarkings", "resetAnchorOffsets", () =>
             {
-                if (JunctionMarkingTool.Instance?.ResetAllAnchorOffsets() == true)
-                    m_Toast = "已将所有手动校准的锚点恢复到默认位置";
-                PublishNow();
+                if (JunctionMarkingTool.Instance?.ActiveEntry != null)
+                    m_Toast = JunctionMarkingTool.Instance.ResetAllAnchorOffsets() ? "已将所有手动校准的锚点恢复到默认位置" : "锚点已与当前路面对齐";
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding("JunctionMarkings", "resetCurveHandles", () =>
             {
                 if (JunctionMarkingTool.Instance?.ResetSelectedCurveHandles() == true)
                     m_Toast = "已重置当前曲线控制柄为默认贴合";
-                PublishNow();
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding("JunctionMarkings", "toggleCurveStraight", () =>
             {
                 if (JunctionMarkingTool.Instance?.ToggleSelectedCurveStraight() == true)
                     m_Toast = "已切换当前线条直线/曲线形态";
-                PublishNow();
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding("JunctionMarkings", "splitCurveMidpoint", () =>
             {
                 if (JunctionMarkingTool.Instance?.SplitSelectedCurve(0.5f) == true)
                     m_Toast = "已在中点拆分曲线并生成可拖拽控制点";
-                PublishNow();
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding("JunctionMarkings", "autoAlignFiller", () =>
@@ -624,7 +647,7 @@ namespace JunctionMarkings
                 if (f == null)
                 {
                     m_Toast = "请先填充或选中一个导流区";
-                    PublishNow();
+                    RequestPublish();
                     return;
                 }
                 var poly = PlanarTopology.ResolveFillerPolygon(f, entry.Workspace, entry.Faces);
@@ -634,7 +657,7 @@ namespace JunctionMarkings
                 f.AngleDeg = deg;
                 JunctionRenderSystem.Instance.MarkDirty(entry.Key);
                 m_Toast = $"已自动对准导流尖角（{deg:0}°）";
-                PublishNow();
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding<string>("JunctionMarkings", "clearJunctionByKey", key =>
@@ -646,7 +669,7 @@ namespace JunctionMarkings
                 if (tool != null && tool.ActiveKey == key)
                     tool.DeselectJunction();
                 m_Toast = "已移除该路口配置并恢复原版标线";
-                PublishNow();
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding<string>("JunctionMarkings", "setLineStyle", json =>
@@ -695,7 +718,7 @@ namespace JunctionMarkings
                             }
                         }
                     }
-                    PublishNow();
+                    RequestPublish();
                 }
                 catch { }
             }));
@@ -737,7 +760,7 @@ namespace JunctionMarkings
                             JunctionRenderSystem.Instance.MarkDirty(entry.Key);
                         }
                     }
-                    PublishNow();
+                    RequestPublish();
                 }
                 catch { }
             }));
@@ -759,7 +782,7 @@ namespace JunctionMarkings
                         tool.ActiveSymbolYawOffsetRad = req.YawOffsetDeg.Value * (float)(Math.PI / 180.0);
                     if (req.RepeatCount.HasValue)
                         tool.ActiveSymbolRepeatCount = req.RepeatCount.Value < 1 ? 1 : (req.RepeatCount.Value > 10 ? 10 : req.RepeatCount.Value);
-                    PublishNow();
+                    RequestPublish();
                 }
                 catch { }
             }));
@@ -772,8 +795,8 @@ namespace JunctionMarkings
                 tool.PushUndo(entry);
                 AutoSkeleton.Generate(entry.Workspace, clearExisting: true);
                 JunctionRenderSystem.Instance.MarkDirty(entry.Key);
-                m_Toast = $"已生成初始骨架（{entry.Workspace.Curves.Count} 曲线，{entry.Workspace.Fillers.Count} 导流区，{entry.Workspace.Symbols.Count} 符号）";
-                PublishNow();
+                m_Toast = $"已一键生成标线（{entry.Workspace.Curves.Count} 曲线，{entry.Workspace.Fillers.Count} 导流区，{entry.Workspace.Symbols.Count} 符号）";
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding<bool>("JunctionMarkings", "setHideVanillaLines", hide =>
@@ -782,7 +805,7 @@ namespace JunctionMarkings
                 if (entry == null) return;
                 entry.Workspace.HideVanillaLines = hide;
                 JunctionRenderSystem.Instance.MarkDirty(entry.Key);
-                PublishNow();
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding<bool>("JunctionMarkings", "setHideVanillaArrows", hide =>
@@ -791,26 +814,26 @@ namespace JunctionMarkings
                 if (entry == null) return;
                 entry.Workspace.HideVanillaArrows = hide;
                 JunctionRenderSystem.Instance.MarkDirty(entry.Key);
-                PublishNow();
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding("JunctionMarkings", "restoreAllVanilla", () =>
             {
                 VanillaClearSystem.Instance?.RestoreAll();
                 m_Toast = "已恢复全部原版路口标线与箭头";
-                PublishNow();
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding("JunctionMarkings", "undo", () =>
             {
                 if (JunctionMarkingTool.Instance?.Undo() == true) m_Toast = "已撤销";
-                PublishNow();
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding("JunctionMarkings", "redo", () =>
             {
                 if (JunctionMarkingTool.Instance?.Redo() == true) m_Toast = "已重做";
-                PublishNow();
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding<string>("JunctionMarkings", "deleteCurve", id =>
@@ -818,7 +841,7 @@ namespace JunctionMarkings
                 var tool = JunctionMarkingTool.Instance;
                 if (tool != null && tool.DeleteCurveOrStroke(tool.ActiveKey, id))
                     m_Toast = "已删除选中的标线";
-                PublishNow();
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding<string>("JunctionMarkings", "deleteFiller", id =>
@@ -830,7 +853,7 @@ namespace JunctionMarkings
                 entry.Workspace.Fillers.RemoveAll(f => f.Id == id);
                 if (tool.SelectedFillerId == id) tool.SelectedFillerId = "";
                 JunctionRenderSystem.Instance.MarkDirty(entry.Key);
-                PublishNow();
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding<string>("JunctionMarkings", "deleteSymbol", id =>
@@ -842,7 +865,7 @@ namespace JunctionMarkings
                 entry.Workspace.Symbols.RemoveAll(s => s.Id == id);
                 if (tool.SelectedSymbolId == id) tool.SelectedSymbolId = "";
                 JunctionRenderSystem.Instance.MarkDirty(entry.Key);
-                PublishNow();
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding("JunctionMarkings", "clearActiveJunction", () =>
@@ -858,22 +881,23 @@ namespace JunctionMarkings
                 entry.Workspace.Anchors.RemoveAll(a => a.Kind == AnchorKind.FreePoint || a.Kind == AnchorKind.CurvePoint);
                 JunctionRenderSystem.Instance.MarkDirty(entry.Key);
                 m_Toast = "已清空当前路口全部标线";
-                PublishNow();
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding("JunctionMarkings", "saveNow", () =>
             {
                 ExternalSaveSystem.Instance?.SaveCurrentCity();
                 m_Toast = ExternalSaveSystem.Instance?.LastStatus ?? "已保存";
-                PublishNow();
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding("JunctionMarkings", "exportJson", () =>
             {
                 var entry = JunctionMarkingTool.Instance?.ActiveEntry;
-                m_ExportedJson = ExternalSaveSystem.Instance?.ExportSelectedJson(entry) ?? "";
-                m_Toast = m_ExportedJson.Length > 0 ? "已导出当前路口 JSON" : "未选中路口";
-                PublishNow();
+                string exported = ExternalSaveSystem.Instance?.ExportSelectedJson(entry) ?? "";
+                m_Exported.Update(exported);
+                m_Toast = exported.Length > 0 ? "已导出当前路口 JSON" : "未选中路口";
+                RequestPublish();
             }));
 
             AddBinding(new TriggerBinding<string>("JunctionMarkings", "importJson", json =>
@@ -886,7 +910,7 @@ namespace JunctionMarkings
                     m_Toast = "已导入路口标线配置";
                 else
                     m_Toast = "导入失败: " + err;
-                PublishNow();
+                RequestPublish();
             }));
         }
 
@@ -902,21 +926,33 @@ namespace JunctionMarkings
             var tool = JunctionMarkingTool.Instance;
             var render = JunctionRenderSystem.Instance;
             if (tool == null || render == null) return;
+            m_PickHover.Update(string.IsNullOrEmpty(tool.PickHoverCurveId) ? "" : ListedCurveId(tool.ActiveEntry?.Workspace, tool.PickHoverCurveId));
+
+            // The last-action message belongs to the area being edited: forget it when that area is released or the panel closes
+            bool editing = tool.IsActive && tool.ActiveEntry != null;
+            bool clearToast = m_Toast.Length > 0 && ((m_WasEditing && !editing) || (m_WasActive && !tool.IsActive));
+            m_WasEditing = editing;
+            m_WasActive = tool.IsActive;
+            if (clearToast) m_Toast = "";
 
             bool inGame = GameManager.instance != null && GameManager.instance.gameMode == GameMode.Game;
             bool modeChanged = inGame != m_WasInGame;
             m_WasInGame = inGame;
 
-            if (modeChanged || tool.UiRevision != m_SeenToolRev || render.Revision != m_SeenRenderRev)
+            if (m_PublishPending || clearToast || modeChanged || tool.UiRevision != m_SeenToolRev || render.Revision != m_SeenRenderRev)
             {
                 m_SeenToolRev = tool.UiRevision;
                 m_SeenRenderRev = render.Revision;
-                PublishNow();
+                Publish();
             }
         }
 
-        private void PublishNow()
+        /// <summary>Sends the state on the next update, so a button that also changes a revision sends it once instead of twice.</summary>
+        private void RequestPublish() => m_PublishPending = true;
+
+        private void Publish()
         {
+            m_PublishPending = false;
             var tool = JunctionMarkingTool.Instance;
             var render = JunctionRenderSystem.Instance;
             var entry = tool?.ActiveEntry;
@@ -941,19 +977,6 @@ namespace JunctionMarkings
                 {
                     var je = ordered[ji];
                     var jws = je.Workspace;
-                    var groupedItems = BuildGroupedCurveDtos(jws);
-                    var jFillers = new List<object>(jws.Fillers.Count);
-                    for (int fi = 0; fi < jws.Fillers.Count; fi++)
-                    {
-                        var f = jws.Fillers[fi];
-                        jFillers.Add(new { f.Id, Kind = (int)f.Kind, Color = (int)f.Color, f.AngleDeg, IsFreePoly = f.BoundaryArcs.Count == 0 });
-                    }
-                    var jSymbols = new List<object>(jws.Symbols.Count);
-                    for (int si = 0; si < jws.Symbols.Count; si++)
-                    {
-                        var s = jws.Symbols[si];
-                        jSymbols.Add(new { s.Id, Kind = (int)s.Kind, s.Text, Color = (int)s.Color });
-                    }
                     string autoName = ResolveAutoRoadLabel(je);
                     string customName = jws.CustomName ?? "";
                     string displayName = !string.IsNullOrEmpty(customName) ? customName : autoName;
@@ -963,19 +986,14 @@ namespace JunctionMarkings
                         DisplayName = displayName,
                         AutoName = autoName,
                         CustomName = customName,
-                        jws.IsVanillaRoundabout,
-                        jws.IsMultiNodeCluster,
                         jws.IsRoadSegment,
                         jws.IsHybridCluster,
                         NodeCount = je.Nodes.Count,
                         EdgeCount = je.Edges.Count,
                         ArmCount = jws.Arms.Count,
-                        CurveCount = groupedItems.Count,
+                        CurveCount = CountCurveRows(jws),
                         FillerCount = jws.Fillers.Count,
-                        SymbolCount = jws.Symbols.Count,
-                        Items = groupedItems,
-                        FillerItems = jFillers,
-                        SymbolItems = jSymbols
+                        SymbolCount = jws.Symbols.Count
                     });
                 }
             }
@@ -1044,7 +1062,7 @@ namespace JunctionMarkings
                 HideVanillaArrows = ws?.HideVanillaArrows ?? false,
                 CanUndo = entry != null && entry.UndoStack.Count > 0,
                 CanRedo = entry != null && entry.RedoStack.Count > 0,
-                SelectedCurveId = tool?.SelectedCurveId ?? "",
+                SelectedCurveId = ListedCurveId(ws, tool?.SelectedCurveId),
                 SelectedCurveIsStraight = ws?.FindCurve(tool?.SelectedCurveId)?.IsStraight ?? false,
                 SelectedStrokeCount = tool?.SelectedStrokeCurveIds.Count ?? 0,
                 AutoSelectedJustDrawn = tool?.AutoSelectedJustDrawn ?? false,
@@ -1057,11 +1075,12 @@ namespace JunctionMarkings
                 BendDetachEndpoint = tool?.BendDetachEndpoint ?? true,
                 ShowSetbackAnchors = tool?.ShowSetbackAnchors ?? false,
                 ShowDoubleLineAnchors = tool?.ShowDoubleLineAnchors ?? false,
+                AcceptDecals = MarkingMaterials.AcceptDecals,
                 SelCurveStartHasDL = selStartHasDL,
                 SelCurveEndHasDL = selEndHasDL,
                 SelCurveStartOff = selStartOff,
                 SelCurveEndOff = selEndOff,
-                CalibratedAnchorCount = ws?.AnchorOffsets.Count ?? 0,
+                CalibratedAnchorCount = ws != null ? ws.AnchorOffsets.Count + ws.CountUnusedPoints() : 0,
                 SelectedFillerId = tool?.SelectedFillerId ?? "",
                 LineStyle = tool?.ActiveLineStyle,
                 StyleTemplates = m_StyleTemplates,
@@ -1089,9 +1108,7 @@ namespace JunctionMarkings
                 } : null,
                 Curves = curvesList,
                 Fillers = fillersList,
-                Symbols = symbolsList,
-                Junctions = junctionsList,
-                ExportedJson = m_ExportedJson
+                Symbols = symbolsList
             };
 
             string json = JsonConvert.SerializeObject(payload);
@@ -1099,6 +1116,12 @@ namespace JunctionMarkings
             {
                 m_LastJson = json;
                 m_State.Update(json);
+            }
+            string areasJson = JsonConvert.SerializeObject(junctionsList);
+            if (areasJson != m_LastAreasJson)
+            {
+                m_LastAreasJson = areasJson;
+                m_Areas.Update(areasJson);
             }
         }
 
@@ -1165,6 +1188,7 @@ namespace JunctionMarkings
         private sealed class UiPrefsDto
         {
             public string SeenWelcomeVersion = "";
+            public bool AcceptDecals;
             public List<SavedStyleTemplate> StyleTemplates = new List<SavedStyleTemplate>();
         }
 
@@ -1227,6 +1251,28 @@ namespace JunctionMarkings
                 resolved = $"{resolved} (+{entry.Edges.Count}段)";
             entry.CachedAutoLabel = resolved;
             return resolved;
+        }
+
+        /// <summary>A multi-segment stroke is one list row, carried by its first painted segment; picking any segment must select that row.</summary>
+        private static string ListedCurveId(JunctionWorkspace ws, string selectedId)
+        {
+            string groupId = ws?.FindCurve(selectedId)?.StrokeGroupId;
+            if (string.IsNullOrEmpty(groupId)) return selectedId ?? "";
+            return ws.Curves.Find(c => c.StrokeGroupId == groupId && c.Rules.Count > 0)?.Id ?? selectedId;
+        }
+
+        /// <summary>Number of rows BuildGroupedCurveDtos would list.</summary>
+        private static int CountCurveRows(JunctionWorkspace ws)
+        {
+            int rows = 0;
+            HashSet<string> groups = null;
+            for (int i = 0; i < ws.Curves.Count; i++)
+            {
+                MarkingCurve c = ws.Curves[i];
+                if (c.Rules.Count == 0) continue;
+                if (string.IsNullOrEmpty(c.StrokeGroupId) || (groups ?? (groups = new HashSet<string>())).Add(c.StrokeGroupId)) rows++;
+            }
+            return rows;
         }
 
         private static List<object> BuildGroupedCurveDtos(JunctionWorkspace ws)

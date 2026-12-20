@@ -12,14 +12,19 @@ namespace JunctionMarkings
     /// - Clones CS2's native opaque shader ("Default" / BH/SG_DefaultShader) so normal maps &amp; decal masks work natively,
     ///   with automatic fallback to HDRP/Lit.
     /// - Procedurally synthesizes a 256x256 asphalt-grain normal map &amp; matte-roughness mask map once at startup.
-    /// - Sets Queue = 2225 (OpaqueDecal), _SupportDecals = 0, _DISABLE_DECALS, and colossal_DecalLayerMask = Vehicles
+    /// - By default sets Queue = 2225 (OpaqueDecal), _SupportDecals = 0, _DISABLE_DECALS, and colossal_DecalLayerMask = Vehicles
     ///   so vanilla road/lot decals never paint over our markings!
+    /// - With AcceptDecals on, the paint uses the road surface's own decal state instead, so dirt decals weather it like the road.
+    ///   Vanilla lane lines are decals on the same layers, so they show through as well unless they are hidden.
     /// </summary>
     internal static class MarkingMaterials
     {
         private const int kRenderQueue = 2225;
         private const int kDecalLayerVehicles = 8;
-        internal const uint kRendererLayerMask = 0xFFFF00FFu | (kDecalLayerVehicles << 8);
+        private const int kDecalLayerRoads = 2; // Same value the game gives road surfaces (ManagedBatchSystem)
+
+        internal static bool AcceptDecals { get; private set; }
+        internal static uint RendererLayerMask => AcceptDecals ? uint.MaxValue : 0xFFFF00FFu | (kDecalLayerVehicles << 8);
 
         private static readonly Dictionary<MarkingColor, Material> s_Materials = new Dictionary<MarkingColor, Material>();
         private static readonly List<Texture2D> s_OwnedTextures = new List<Texture2D>();
@@ -27,6 +32,7 @@ namespace JunctionMarkings
         private static bool s_TemplateLooked;
         private static Texture2D s_GrainNormal;
         private static Texture2D s_PaintMask;
+        private static Texture2D s_ConcreteNormal;
 
         public static Material Get(MarkingColor color)
         {
@@ -37,6 +43,18 @@ namespace JunctionMarkings
             if (mat != null)
                 s_Materials[color] = mat;
             return mat;
+        }
+
+        /// <summary>Switches every existing and future paint material. Live renderers need RendererLayerMask re-applied.</summary>
+        public static void SetAcceptDecals(bool accept)
+        {
+            AcceptDecals = accept;
+            foreach (Material m in s_Materials.Values)
+            {
+                if (m == null) continue;
+                try { FinishMaterial(m); }
+                catch (Exception ex) { Mod.Log.Warn("MarkingMaterials: could not switch decal mode: " + ex.Message); }
+            }
         }
 
         public static void DisposeAll()
@@ -54,6 +72,7 @@ namespace JunctionMarkings
             s_OwnedTextures.Clear();
             s_GrainNormal = null;
             s_PaintMask = null;
+            s_ConcreteNormal = null;
             s_GrainHeights = null;
             s_ShadeField = null;
             s_GameTemplate = null;
@@ -75,17 +94,16 @@ namespace JunctionMarkings
                         hideFlags = HideFlags.DontSave,
                         enableInstancing = true
                     };
-                    Texture2D baseTex = MakeWeatheredPaintTexture(rgb, color == MarkingColor.Concrete ? 0.16f : 0.22f, "JM_Base_" + color);
+                    bool concrete = color == MarkingColor.Concrete;
+                    if (concrete) EnsureConcreteNormal();
+                    Texture2D baseTex = concrete ? MakeConcreteTexture(rgb) : MakeWeatheredPaintTexture(rgb, 0.22f, "JM_Base_" + color);
                     if (m.HasProperty("_BaseColorMap")) m.SetTexture("_BaseColorMap", baseTex);
                     if (m.HasProperty("_BaseColor")) m.SetVector("_BaseColor", Vector4.one);
-                    if (m.HasProperty("_NormalMap")) m.SetTexture("_NormalMap", s_GrainNormal);
+                    if (m.HasProperty("_NormalMap")) m.SetTexture("_NormalMap", concrete ? s_ConcreteNormal : s_GrainNormal);
                     if (m.HasProperty("_MaskMap")) m.SetTexture("_MaskMap", s_PaintMask);
                     if (m.HasProperty("_EmissiveColor")) m.SetVector("_EmissiveColor", Vector4.zero);
                     if (m.HasProperty("colossal_LodFade")) m.SetFloat("colossal_LodFade", 1f);
-                    ApplyDecalProtection(m);
-                    HDMaterial.ValidateMaterial(m);
-                    m.renderQueue = kRenderQueue;
-                    EnsureDisableDecalsKeyword(m);
+                    FinishMaterial(m);
                     if (m.HasProperty("_EmissiveColor")) m.SetVector("_EmissiveColor", Vector4.zero);
                     return m;
                 }
@@ -108,28 +126,27 @@ namespace JunctionMarkings
             if (fallback.HasProperty("_Metallic")) fallback.SetFloat("_Metallic", 0f);
             if (fallback.HasProperty("_Smoothness")) fallback.SetFloat("_Smoothness", color == MarkingColor.Concrete ? 0.16f : 0.22f);
             if (fallback.HasProperty("_EmissiveColor")) fallback.SetVector("_EmissiveColor", Vector4.zero);
-            ApplyDecalProtection(fallback);
-            try { HDMaterial.ValidateMaterial(fallback); } catch { }
-            fallback.renderQueue = kRenderQueue;
-            EnsureDisableDecalsKeyword(fallback);
+            FinishMaterial(fallback, tolerateValidateErrors: true);
             return fallback;
         }
 
-        private static void ApplyDecalProtection(Material m)
+        private static void FinishMaterial(Material m, bool tolerateValidateErrors = false)
         {
             if (m.HasProperty("_SupportDecals"))
-                m.SetFloat("_SupportDecals", 0f);
+                m.SetFloat("_SupportDecals", AcceptDecals ? 1f : 0f);
             if (m.HasProperty("colossal_DecalLayerMask"))
             {
-                float bits = BitConverter.ToSingle(BitConverter.GetBytes(kDecalLayerVehicles), 0);
-                m.SetFloat("colossal_DecalLayerMask", bits);
+                int layer = AcceptDecals ? kDecalLayerRoads : kDecalLayerVehicles;
+                m.SetFloat("colossal_DecalLayerMask", BitConverter.ToSingle(BitConverter.GetBytes(layer), 0));
             }
-        }
-
-        private static void EnsureDisableDecalsKeyword(Material m)
-        {
-            if (!m.IsKeywordEnabled("_DISABLE_DECALS"))
-                m.EnableKeyword("_DISABLE_DECALS");
+            // A game-shader failure must reach CreateMaterial so it can fall back to HDRP/Lit
+            try { HDMaterial.ValidateMaterial(m); }
+            catch when (tolerateValidateErrors) { }
+            // ValidateMaterial may move the queue and the keyword; both must match the chosen mode
+            m.renderQueue = kRenderQueue;
+            if (AcceptDecals) m.DisableKeyword("_DISABLE_DECALS");
+            else m.EnableKeyword("_DISABLE_DECALS");
+            if (m.HasProperty("_EmissiveColor")) m.SetVector("_EmissiveColor", Vector4.zero);
         }
 
         private static Material FindGameTemplate()
@@ -255,6 +272,48 @@ namespace JunctionMarkings
             return MakeTex(size, pixels, linear: false, name);
         }
 
+        /// <summary>Cast concrete like the vanilla curbs: nearly even, soft broad stains and a trace of fine grit, no asphalt grain.</summary>
+        private static Texture2D MakeConcreteTexture(Color c)
+        {
+            const int size = 256;
+            var pixels = new Color32[size * size];
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    float stain = 0.6f * ValueNoise(x, y, size, 3, 211) + 0.4f * ValueNoise(x, y, size, 9, 223);
+                    float grit = ValueNoise(x, y, size, 96, 227) - 0.5f;
+                    float f = 0.91f + 0.09f * stain + 0.02f * grit;
+                    pixels[y * size + x] = new Color(c.r * f, c.g * f, c.b * f, 1f);
+                }
+            }
+            return MakeTex(size, pixels, linear: false, "JM_Base_Concrete");
+        }
+
+        private static void EnsureConcreteNormal()
+        {
+            if (s_ConcreteNormal != null) return;
+            const int size = 256;
+            var height = new float[size * size];
+            for (int y = 0; y < size; y++)
+                for (int x = 0; x < size; x++)
+                    height[y * size + x] = 0.8f * ValueNoise(x, y, size, 20, 307) + 0.2f * ValueNoise(x, y, size, 64, 311);
+
+            var pixels = new Color32[size * size];
+            const float strength = 0.35f;
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    float dx = (height[y * size + (x + 1) % size] - height[y * size + (x - 1 + size) % size]) * strength;
+                    float dy = (height[(y + 1) % size * size + x] - height[(y - 1 + size) % size * size + x]) * strength;
+                    Vector3 n = new Vector3(-dx, -dy, 1f).normalized;
+                    pixels[y * size + x] = new Color(n.x * 0.5f + 0.5f, n.y * 0.5f + 0.5f, n.z * 0.5f + 0.5f, 1f);
+                }
+            }
+            s_ConcreteNormal = MakeTex(size, pixels, linear: true, "JM_ConcreteNormal");
+        }
+
         private static Texture2D MakeTex(int size, Color32[] pixels, bool linear, string name)
         {
             var tex = new Texture2D(size, size, TextureFormat.RGBA32, true, linear)
@@ -314,7 +373,7 @@ namespace JunctionMarkings
                 case MarkingColor.Blue: return new Color(0.16f, 0.32f, 0.56f, 1f);
                 case MarkingColor.Asphalt: return new Color(0.20f, 0.21f, 0.22f, 1f);
                 case MarkingColor.Black: return new Color(0.06f, 0.06f, 0.07f, 1f);
-                case MarkingColor.Concrete: return new Color(0.64f, 0.64f, 0.62f, 1f);
+                case MarkingColor.Concrete: return new Color(0.72f, 0.70f, 0.64f, 1f);   // Warm light concrete like vanilla curbs
                 case MarkingColor.ShutoSkyBlue: return new Color(0.24f, 0.60f, 0.78f, 1f);
                 case MarkingColor.ShutoCoral: return new Color(0.74f, 0.33f, 0.37f, 1f);
                 case MarkingColor.ShutoTerracotta: return new Color(0.68f, 0.35f, 0.20f, 1f);

@@ -57,7 +57,9 @@ namespace JunctionMarkings.Geo
         ShutoEdgeBlocks = 16,   // Single-edge chunky Shuto colored square dashed blocks (for custom mixed-color edges)
         SpeedReductionTeeth = 17,// Longitudinal optical speed-reduction sawtooth blocks along both sides of a lane!
         RumbleStripBars = 18,   // Transverse deceleration / caution warning stripe bars across a lane!
-        ShutoShoulderHatch = 19 // Tokyo Shuto curved emergency shoulder: 2 parallel solid rails + angled diagonal hatch stripes!
+        ShutoShoulderHatch = 19,// Tokyo Shuto curved emergency shoulder: 2 parallel solid rails + angled diagonal hatch stripes!
+        StopYield = 20,         // Two solid bars across the approach (stop and give way)
+        SlowYield = 21          // Two short-dashed bars across the approach (slow down and give way)
     }
 
     public sealed class LineStyle
@@ -78,6 +80,7 @@ namespace JunctionMarkings.Geo
         public float SharkHeight = 0.65f;
         public float SharkGap = 0.25f;
         public float CurbHeight = 0.12f;
+        public float ArrowWidth = 0f;         // '>' chevron wing span (m) for ShutoChevronLane; <= 0 = auto from lane width
         public int Layer = 1;                 // 0 = pavement base, 1 = standard paint, 2 = top overlay
 
         public LineStyle Clone() => (LineStyle)MemberwiseClone();
@@ -169,6 +172,9 @@ namespace JunctionMarkings.Geo
 
         /// <summary>Seed point inside the face (used to re-identify the face after curves move/update!).</summary>
         public Vec2 SeedPoint;
+
+        /// <summary>One more point inside every further region that was merged into this filler.</summary>
+        public readonly List<Vec2> ExtraSeeds = new List<Vec2>();
 
         /// <summary>Explicit curved boundary arcs (populated by PlanarTopology when face is picked).</summary>
         public readonly List<BoundaryArcRef> BoundaryArcs = new List<BoundaryArcRef>();
@@ -1753,6 +1759,35 @@ namespace JunctionMarkings.Geo
             RebuildCurveGeometries();
             return true;
         }
+
+        /// <summary>Removes painted curves together with the private points that only they used.</summary>
+        public int RemoveCurves(Predicate<MarkingCurve> match)
+        {
+            var ends = new HashSet<string>();
+            int removed = Curves.RemoveAll(c =>
+            {
+                if (c.IsBoundary || !match(c)) return false;
+                if (c.StartAnchorId != null) ends.Add(c.StartAnchorId);
+                if (c.EndAnchorId != null) ends.Add(c.EndAnchorId);
+                return true;
+            });
+            if (removed > 0) Anchors.RemoveAll(a => ends.Contains(a.Id) && IsUnusedPoint(a));
+            return removed;
+        }
+
+        /// <summary>Removes every added point that no curve uses, including those left behind by older versions.</summary>
+        public int RemoveUnusedPoints() => Anchors.RemoveAll(IsUnusedPoint);
+
+        public int CountUnusedPoints()
+        {
+            int count = 0;
+            for (int i = 0; i < Anchors.Count; i++)
+                if (IsUnusedPoint(Anchors[i])) count++;
+            return count;
+        }
+
+        private bool IsUnusedPoint(JunctionAnchor a) =>
+            (a.Kind == AnchorKind.FreePoint || a.Kind == AnchorKind.CurvePoint) && !IsAnchorShared(a.Id, null);
 
         private bool IsAnchorShared(string anchorId, string ignoreCurveId)
         {
